@@ -621,6 +621,19 @@ fn test_delete_unknown_collection() {
 
 #[test]
 fn test_create_refuses_existing_directory() {
+    let (manager, temp_dir) = create_test_manager();
+
+    std::fs::create_dir_all(temp_dir.path().join("collections").join("products")).unwrap();
+
+    // refuse name rather than silently reopening the existing RocksDB
+    assert!(matches!(
+        manager.create(collection_spec("products")),
+        Err(ApiError::CollectionAlreadyExists { .. })
+    ));
+}
+
+#[test]
+fn test_collections_survive_restart() {
     let dir = tempdir().unwrap();
     let config = || DbConfig {
         storage_type: StorageType::RocksDb,
@@ -639,19 +652,21 @@ fn test_create_refuses_existing_directory() {
         products
             .insert(vec![1.0, 2.0, 3.0, 4.0], test_payload("old"))
             .unwrap();
-    } // process "ends" - the data directory outlives it
+    } // process "ends"
 
-    // session B: with no catalog yet, `products` is not registered on startup...
+    assert!(dir.path().join("catalog.json").is_file());
+
+    // session B: new manager but same data path
     let manager = CollectionManager::new(dir.path().to_path_buf(), config()).unwrap();
-    assert!(matches!(
-        manager.get("products"),
-        Err(ApiError::CollectionNotFound { .. })
-    ));
 
-    // ...but its directory is on disk, so the name must be refused rather than
-    // silently reopening the old database and inheriting its points
-    assert!(matches!(
-        manager.create(collection_spec("products")),
-        Err(ApiError::CollectionAlreadyExists { .. })
-    ));
+    // the collection is registered again, with its schema intact
+    assert!(manager.get("products").is_ok());
+    let spec = manager
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == "products")
+        .unwrap();
+    assert_eq!(spec.dimension, 4);
+    assert_eq!(spec.index_type, IndexType::Flat);
 }

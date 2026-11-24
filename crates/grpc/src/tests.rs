@@ -1,7 +1,9 @@
 use crate::constants::AUTHORIZATION_HEADER_KEY;
 use crate::service::vectordb::vector_db_client::VectorDbClient;
 use crate::service::vectordb::{
-    ContentType, DenseVector, InsertVectorRequest, Payload, PointId, PointReference, SearchRequest,
+    CollectionId, CollectionInfo, ContentType, DenseVector, IndexType as ProtoIndexType,
+    InsertVectorRequest, Payload, PointId, PointReference, SearchRequest,
+    Similarity as ProtoSimilarity,
 };
 use crate::service::{VectorDBService, run_server};
 use crate::utils::ServerEndpoint;
@@ -40,7 +42,16 @@ async fn start_test_server() -> Result<(SocketAddr, TempDir), Box<dyn std::error
         kd_tree_config: KDTreeConfig::default(),
     };
 
-    let vector_db_api = api::init_api(db_config)?;
+    let manager =
+        api::collection::CollectionManager::new(temp_dir.path().to_path_buf(), db_config)?;
+
+    // Another collection to prove requests are routed by collection_id
+    manager.create(api::collection::CollectionSpec {
+        id: "products".to_string(),
+        dimension: 3,
+        similarity: Similarity::Cosine,
+        index_type: IndexType::Flat,
+    })?;
 
     let keys = Arc::new(ApiKeyStore::new(vec![
         ApiKeyEntry {
@@ -55,7 +66,7 @@ async fn start_test_server() -> Result<(SocketAddr, TempDir), Box<dyn std::error
         },
     ]));
 
-    let vector_db_service = VectorDBService::new(Arc::new(vector_db_api), false);
+    let vector_db_service = VectorDBService::new(Arc::new(manager), false);
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let listener_addr = listener.local_addr()?;
@@ -316,4 +327,138 @@ async fn test_readonly_key_can_search() {
     let resp = client.search_points(request).await;
 
     assert!(resp.is_ok());
+}
+
+fn collection(name: &str) -> Option<CollectionId> {
+    Some(CollectionId {
+        name: name.to_string(),
+    })
+}
+
+#[tokio::test]
+async fn test_points_are_isolated_per_collection() {
+    let (server_addr, _temp_dir) = start_test_server().await.unwrap();
+    let mut client = create_test_client(server_addr).await.unwrap();
+
+    let test_vec = vec![1.0, 2.0, 3.0];
+
+    // insert into "products"
+    let mut request = tonic::Request::new(InsertVectorRequest {
+        vector: Some(DenseVector {
+            values: test_vec.clone(),
+        }),
+        payload: Some(Payload {
+            content_type: ContentType::Text as i32,
+            content: "in products".to_string(),
+        }),
+        collection_id: collection("products"),
+    });
+    append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+    let point_id = client.insert_vector(request).await.unwrap().into_inner();
+
+    let mut request = tonic::Request::new(PointReference {
+        id: Some(point_id.clone()),
+        collection_id: collection("products"),
+    });
+    append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+    let point = client.get_point(request).await.unwrap().into_inner();
+    assert_eq!(point.vector.unwrap().values, test_vec);
+
+    // "products" has its own index, so search works
+    let mut request = tonic::Request::new(SearchRequest {
+        query_vector: Some(DenseVector {
+            values: test_vec.clone(),
+        }),
+        similarity: 0,
+        limit: 5,
+        ef: 0,
+        collection_id: collection("products"),
+    });
+    append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+    let found = client.search_points(request).await.unwrap().into_inner();
+    assert_eq!(found.result_point_ids.len(), 1);
+
+    // it is NOT visible from the default collection
+    let mut request = tonic::Request::new(PointReference {
+        id: Some(point_id.clone()),
+        collection_id: None,
+    });
+    append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+    assert_eq!(
+        client.get_point(request).await.unwrap_err().code(),
+        tonic::Code::NotFound
+    );
+
+    // an unknown collection name is rejected rather than silently routed to default
+    let mut request = tonic::Request::new(PointReference {
+        id: Some(point_id),
+        collection_id: collection("nope"),
+    });
+    append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+    assert_eq!(
+        client.get_point(request).await.unwrap_err().code(),
+        tonic::Code::NotFound
+    );
+}
+
+fn new_collection(name: &str, dimension: u64) -> CollectionInfo {
+    CollectionInfo {
+        collection_id: Some(CollectionId {
+            name: name.to_string(),
+        }),
+        dimension,
+        similarity: ProtoSimilarity::Cosine as i32,
+        index_type: ProtoIndexType::Flat as i32,
+    }
+}
+
+#[tokio::test]
+async fn test_create_collection_rpc() {
+    let (server_addr, _temp_dir) = start_test_server().await.unwrap();
+    let mut client = create_test_client(server_addr).await.unwrap();
+
+    // create a collection whose dimension differs from 'default' (which is 3)
+    let mut request = tonic::Request::new(new_collection("analytics", 4));
+    append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+
+    let created = client
+        .create_collection(request)
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(created.dimension, 4);
+    assert_eq!(created.collection_id.unwrap().name, "analytics");
+
+    // the new collection is immediately usable, at its own dimension
+    let mut request = tonic::Request::new(InsertVectorRequest {
+        vector: Some(DenseVector {
+            values: vec![1.0, 2.0, 3.0, 4.0],
+        }),
+        payload: Some(Payload::default()),
+        collection_id: collection("analytics"),
+    });
+    append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+    assert!(client.insert_vector(request).await.is_ok());
+
+    // and a 3-dimension vector is rejected there
+    let mut request = tonic::Request::new(InsertVectorRequest {
+        vector: Some(DenseVector {
+            values: vec![1.0, 2.0, 3.0],
+        }),
+        payload: Some(Payload::default()),
+        collection_id: collection("analytics"),
+    });
+    append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+    assert_eq!(
+        client.insert_vector(request).await.unwrap_err().code(),
+        tonic::Code::InvalidArgument
+    );
+
+    // creating the same name twice is refused
+    let mut request = tonic::Request::new(new_collection("analytics", 4));
+    append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+    assert_eq!(
+        client.create_collection(request).await.unwrap_err().code(),
+        tonic::Code::AlreadyExists
+    );
 }

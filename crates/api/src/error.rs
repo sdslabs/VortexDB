@@ -38,6 +38,9 @@ pub enum ApiError {
 
     #[snafu(display("Collection '{name}' is reserved and cannot be deleted"))]
     ReservedCollection { name: String },
+
+    #[snafu(display("Catalog error: {reason}"))]
+    CatalogError { reason: String },
 }
 
 pub type Result<T, E = ApiError> = std::result::Result<T, E>;

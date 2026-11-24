@@ -57,6 +57,21 @@ impl From<api::error::ApiError> for GrpcError {
                 message: format!("invalid search limit: {}", limit),
             },
             ApiError::InitializationFailed { reason } => GrpcError::Internal { message: reason },
+            ApiError::CollectionNotFound { name } => GrpcError::NotFound {
+                message: format!("collection not found: {}", name),
+            },
+            ApiError::CollectionAlreadyExists { name } => GrpcError::AlreadyExists {
+                message: format!("collection already exists: {}", name),
+            },
+            ApiError::InvalidCollectionName { name } => GrpcError::InvalidArgument {
+                message: format!("invalid collection name: {}", name),
+            },
+            ApiError::ReservedCollection { name } => GrpcError::FailedPrecondition {
+                message: format!("collection '{}' is reserved and cannot be deleted", name),
+            },
+            ApiError::CatalogError { reason } => GrpcError::Internal {
+                message: format!("catalog error: {}", reason),
+            },
         }
     }
 }

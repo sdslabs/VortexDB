@@ -246,6 +246,78 @@ impl CollectionManager {
 
         Ok(())
     }
+
+    fn save_catalog(&self) -> Result<()> {
+        let catalog = {
+            let specs = self.specs.read().map_err(|_| ApiError::LockError)?;
+            CatalogFile {
+                version: CATALOG_VERSION,
+                collections: specs
+                    .iter()
+                    .map(|(name, spec)| (name.clone(), spec.clone()))
+                    .collect(),
+            }
+        };
+
+        // serialize in mem first (serialization failure never corrupts the file)
+        let json = serde_json::to_string_pretty(&catalog).map_err(|e| ApiError::CatalogError {
+            reason: format!("could not serialize catalog: {e}"),
+        })?;
+
+        let path = self.root.join(CATALOG_FILE);
+        let tmp = self.root.join(CATALOG_TMP_FILE);
+
+        fs::write(&tmp, json).map_err(|e| ApiError::CatalogError {
+            reason: format!("could not write {}: {e}", tmp.display()),
+        })?;
+
+        fs::File::open(&tmp)
+            .and_then(|file| file.sync_all())
+            .map_err(|e| ApiError::CatalogError {
+                reason: format!("could not sync {}: {e}", tmp.display()),
+            })?;
+
+        fs::rename(&tmp, &path).map_err(|e| ApiError::CatalogError {
+            reason: format!("could not replace {}: {e}", path.display()),
+        })?;
+
+        Ok(())
+    }
+
+    fn warn_unregistered_directories(&self, collections_root: &Path) {
+        let Ok(entries) = fs::read_dir(collections_root) else {
+            return;
+        };
+
+        let known: HashSet<String> = match self.specs.read() {
+            Ok(specs) => specs.keys().cloned().collect(),
+            Err(_) => return,
+        };
+
+        let mut orphans = Vec::new();
+        for entry in entries.flatten() {
+            if !entry.path().is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !known.contains(&name) {
+                orphans.push(name);
+            }
+        }
+
+        for name in &orphans {
+            tracing::warn!(
+                "unregistered directory under collections/: '{name}' (not in {CATALOG_FILE})"
+            );
+        }
+
+        if !orphans.is_empty() {
+            tracing::warn!(
+                "{} unregistered collection dir(s) found; nothing was deleted. Adopt or remove them manually.",
+                orphans.len()
+            );
+        }
+    }
 }
 
 fn validate_name(name: &str) -> Result<()> {
@@ -262,4 +334,34 @@ fn validate_name(name: &str) -> Result<()> {
             name: name.to_string(),
         })
     }
+}
+
+fn load_catalog(root: &Path) -> Result<Option<CatalogFile>> {
+    let path = root.join(CATALOG_FILE);
+
+    let contents = match fs::read_to_string(&path) {
+        Ok(contents) => contents,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(ApiError::CatalogError {
+                reason: format!("could not read {}: {e}", path.display()),
+            });
+        }
+    };
+
+    let catalog: CatalogFile =
+        serde_json::from_str(&contents).map_err(|e| ApiError::CatalogError {
+            reason: format!("could not parse {}: {e}", path.display()),
+        })?;
+
+    if catalog.version != CATALOG_VERSION {
+        return Err(ApiError::CatalogError {
+            reason: format!(
+                "unsupported catalog version {} (expected {})",
+                catalog.version, CATALOG_VERSION
+            ),
+        });
+    }
+
+    Ok(Some(catalog))
 }

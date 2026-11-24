@@ -67,11 +67,13 @@ impl CollectionManager {
 
         // seed default whenever the catalog does not account for it
         let mut catalog_dirty = false;
+        let mut seeded = HashSet::new();
         if !specs.contains_key(DEFAULT_COLLECTION) {
             specs.insert(
                 DEFAULT_COLLECTION.to_string(),
                 CollectionSpec::from_defaults(&defaults),
             );
+            seeded.insert(DEFAULT_COLLECTION.to_string());
             catalog_dirty = true;
         }
 
@@ -79,7 +81,8 @@ impl CollectionManager {
         for (name, spec) in &specs {
             let path = collections_root.join(name);
 
-            if !path.exists() {
+            // only warn for entries that came from the catalog: a new 'default' has no dir on it's first boot
+            if !path.exists() && !seeded.contains(name) {
                 tracing::warn!(
                     "collection '{name}' is registered but {} is missing; creating it empty",
                     path.display()

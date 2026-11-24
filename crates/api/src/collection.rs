@@ -1,22 +1,44 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use defs::{Dimension, Similarity};
 use index::IndexType;
+use serde::{Deserialize, Serialize};
 
 use crate::{ApiError, DbConfig, Result, VectorDb, init_api};
 
 pub const DEFAULT_COLLECTION: &str = "default";
 const MAX_COLLECTION_NAME_LEN: usize = 64;
+const CATALOG_FILE: &str = "catalog.json";
+const CATALOG_TMP_FILE: &str = "catalog.json.tmp";
+const CATALOG_VERSION: u32 = 1;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CollectionSpec {
     pub id: String,
     pub dimension: Dimension,
     pub similarity: Similarity,
     pub index_type: IndexType,
+}
+
+impl CollectionSpec {
+    fn from_defaults(defaults: &DbConfig) -> Self {
+        Self {
+            id: DEFAULT_COLLECTION.to_string(),
+            dimension: defaults.dimension,
+            similarity: defaults.similarity,
+            index_type: defaults.index_type,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CatalogFile {
+    version: u32,
+    collections: BTreeMap<String, CollectionSpec>,
 }
 
 pub struct CollectionManager {
@@ -38,32 +60,57 @@ impl CollectionManager {
             ),
         })?;
 
-        let default_cfg = DbConfig {
-            data_path: collections_root.join(DEFAULT_COLLECTION),
-            ..defaults.clone()
+        let mut specs = match load_catalog(&root)? {
+            Some(catalog) => catalog.collections,
+            None => BTreeMap::new(),
         };
 
-        let default_db = init_api(default_cfg)?;
+        // seed default whenever the catalog does not account for it
+        let mut catalog_dirty = false;
+        if !specs.contains_key(DEFAULT_COLLECTION) {
+            specs.insert(
+                DEFAULT_COLLECTION.to_string(),
+                CollectionSpec::from_defaults(&defaults),
+            );
+            catalog_dirty = true;
+        }
 
-        let default_spec = CollectionSpec {
-            id: DEFAULT_COLLECTION.to_string(),
-            dimension: defaults.dimension,
-            similarity: defaults.similarity,
-            index_type: defaults.index_type,
-        };
+        let mut collections = HashMap::with_capacity(specs.len());
+        for (name, spec) in &specs {
+            let path = collections_root.join(name);
 
-        Ok(Self {
+            if !path.exists() {
+                tracing::warn!(
+                    "collection '{name}' is registered but {} is missing; creating it empty",
+                    path.display()
+                );
+            }
+
+            let cfg = DbConfig {
+                data_path: path,
+                dimension: spec.dimension,
+                similarity: spec.similarity,
+                index_type: spec.index_type,
+                ..defaults.clone()
+            };
+
+            collections.insert(name.clone(), Arc::new(init_api(cfg)?));
+        }
+
+        let manager = Self {
             root,
             defaults,
-            collections: RwLock::new(HashMap::from([(
-                DEFAULT_COLLECTION.to_string(),
-                Arc::new(default_db),
-            )])),
-            specs: RwLock::new(HashMap::from([(
-                DEFAULT_COLLECTION.to_string(),
-                default_spec,
-            )])),
-        })
+            collections: RwLock::new(collections),
+            specs: RwLock::new(specs.into_iter().collect()),
+        };
+
+        if catalog_dirty {
+            manager.save_catalog()?;
+        }
+
+        manager.warn_unregistered_directories(&collections_root);
+
+        Ok(manager)
     }
 
     pub fn get(&self, name: &str) -> Result<Arc<VectorDb>> {
@@ -131,8 +178,15 @@ impl CollectionManager {
             db
         };
 
-        let mut specs = self.specs.write().map_err(|_| ApiError::LockError)?;
-        specs.insert(spec.id.clone(), spec);
+        {
+            let mut specs = self.specs.write().map_err(|_| ApiError::LockError)?;
+            specs.insert(spec.id.clone(), spec);
+        }
+
+        // Persist last: if this fails the collection is live but not durable, so a
+        // restart discards it and leaves its directory as an orphan - never the other
+        // way round, where the registry points at something unrecoverable.
+        self.save_catalog()?;
 
         Ok(db)
     }
@@ -177,8 +231,12 @@ impl CollectionManager {
             specs.remove(key);
         }
 
-        // an ongoing request may still hold this collection open,
-        // so in this case the directory survives and is cleaned up during a future startup
+        // a crash here leaves an orphan directory, which is recoverable,
+        // rather than an entry pointing at a directory being deleted
+        self.save_catalog()?;
+
+        // an ongoing request may still hold this collection open, so in this case the
+        // directory survives and is reported on a future startup
         let path = self.root.join("collections").join(key);
         if path.exists()
             && let Err(e) = fs::remove_dir_all(&path)

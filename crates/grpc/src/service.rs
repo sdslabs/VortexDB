@@ -52,6 +52,32 @@ fn index_type_from_proto(value: i32) -> Result<index::IndexType, Status> {
     }
 }
 
+fn similarity_to_proto(similarity: defs::Similarity) -> i32 {
+    match similarity {
+        defs::Similarity::Euclidean => vectordb::Similarity::Euclidean as i32,
+        defs::Similarity::Manhattan => vectordb::Similarity::Manhattan as i32,
+        defs::Similarity::Hamming => vectordb::Similarity::Hamming as i32,
+        defs::Similarity::Cosine => vectordb::Similarity::Cosine as i32,
+    }
+}
+
+fn index_type_to_proto(index_type: index::IndexType) -> i32 {
+    match index_type {
+        index::IndexType::Flat => vectordb::IndexType::Flat as i32,
+        index::IndexType::KDTree => vectordb::IndexType::KdTree as i32,
+        index::IndexType::HNSW => vectordb::IndexType::Hnsw as i32,
+    }
+}
+
+fn collection_info(spec: api::collection::CollectionSpec) -> CollectionInfo {
+    CollectionInfo {
+        collection_id: Some(CollectionId { name: spec.id }),
+        dimension: spec.dimension as u64,
+        similarity: similarity_to_proto(spec.similarity),
+        index_type: index_type_to_proto(spec.index_type),
+    }
+}
+
 #[tonic::async_trait]
 impl VectorDb for VectorDBService {
     async fn insert_vector(

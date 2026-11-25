@@ -389,21 +389,50 @@ impl VectorDb for VectorDBService {
         &self,
         request: Request<CollectionId>,
     ) -> Result<Response<CollectionInfo>, Status> {
-        Err(Status::unimplemented("not implemented yet"))
+        log_rpc("get_collection", self.logging);
+
+        let name = request.into_inner().name;
+
+        let spec = self
+            .manager
+            .describe(&name)
+            .map_err(|e| Status::from(GrpcError::from(e)))?;
+
+        Ok(Response::new(collection_info(spec)))
     }
 
     async fn list_collections(
         &self,
-        request: Request<ListCollectionsRequest>,
+        _request: Request<ListCollectionsRequest>,
     ) -> Result<Response<ListCollectionsResponse>, Status> {
-        Err(Status::unimplemented("not implemented yet"))
+        log_rpc("list_collections", self.logging);
+
+        let specs = self
+            .manager
+            .list()
+            .map_err(|e| Status::from(GrpcError::from(e)))?;
+
+        Ok(Response::new(ListCollectionsResponse {
+            collections: specs.into_iter().map(collection_info).collect(),
+        }))
     }
 
     async fn delete_collection(
         &self,
         request: Request<CollectionId>,
     ) -> Result<Response<()>, Status> {
-        Err(Status::unimplemented("not implemented yet"))
+        log_rpc("delete_collection", self.logging);
+
+        // TODO: replace with the root-password check
+        interceptors::require_write_role(&request)?;
+
+        let name = request.into_inner().name;
+
+        self.manager
+            .delete(&name)
+            .map_err(|e| Status::from(GrpcError::from(e)))?;
+
+        Ok(Response::new(()))
     }
 }
 

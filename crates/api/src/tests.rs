@@ -31,7 +31,7 @@ fn test_payload(content: &str, metadata: Metadata) -> Payload {
     Payload {
         content_type: ContentType::Text,
         content: content.to_string(),
-        metadata: metadata,
+        metadata,
     }
 }
 

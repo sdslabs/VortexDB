@@ -58,7 +58,7 @@ impl VectorDb for VectorDBService {
                 ContentType::Image => defs::ContentType::Image,
             };
         let payload_metadata = crate::convertor::proto_map_to_json(payload.metadata)
-            .map_err(|e| Status::invalid_argument(e))?;
+            .map_err(Status::invalid_argument)?;
 
         let point_id = self.vector_db.insert(
             dense_vector.unwrap().values,
@@ -136,13 +136,11 @@ impl VectorDb for VectorDBService {
         }
 
         let filter = match search_request.filter {
-            Some(f) => {
-                crate::convertor::filter_from_proto(f).map_err(|e| Status::invalid_argument(e))?
-            }
+            Some(f) => crate::convertor::filter_from_proto(f).map_err(Status::invalid_argument)?,
             None => None,
         };
         let filter_mode = crate::convertor::filter_mode_from_proto(search_request.filter_mode)
-            .map_err(|e| Status::invalid_argument(e))?;
+            .map_err(Status::invalid_argument)?;
 
         let result_point_ids = self
             .vector_db
@@ -151,8 +149,8 @@ impl VectorDb for VectorDBService {
                 similarity: *similarity,
                 limit: limit as usize,
                 ef: (search_request.ef > 0).then_some(search_request.ef as usize),
-                filter: filter,
-                filter_mode: filter_mode,
+                filter,
+                filter_mode,
             })
             .map_err(|e| Status::from(crate::error::GrpcError::from(e)))?;
 
@@ -250,11 +248,11 @@ impl VectorDb for VectorDBService {
 
             let filter = match query.filter {
                 Some(f) => crate::convertor::filter_from_proto(f)
-                    .map_err(|e| tonic::Status::invalid_argument(e))?,
+                    .map_err(tonic::Status::invalid_argument)?,
                 None => None,
             };
             let filter_mode = crate::convertor::filter_mode_from_proto(query.filter_mode)
-                .map_err(|e| Status::invalid_argument(e))?;
+                .map_err(Status::invalid_argument)?;
 
             let ids = self
                 .vector_db
@@ -266,8 +264,8 @@ impl VectorDb for VectorDBService {
                     similarity: *similarity,
                     limit: query.limit as usize,
                     ef: (query.ef > 0).then_some(query.ef as usize),
-                    filter: filter,
-                    filter_mode: filter_mode,
+                    filter,
+                    filter_mode,
                 })
                 .map_err(|e| tonic::Status::from(GrpcError::from(e)))?;
 

@@ -2,7 +2,7 @@ use crate::constants::AUTHORIZATION_HEADER_KEY;
 use crate::service::vectordb::vector_db_client::VectorDbClient;
 use crate::service::vectordb::{
     CollectionId, CollectionInfo, ContentType, DenseVector, IndexType as ProtoIndexType,
-    InsertVectorRequest, Payload, PointId, PointReference, SearchRequest,
+    InsertVectorRequest, ListCollectionsRequest, Payload, PointId, PointReference, SearchRequest,
     Similarity as ProtoSimilarity,
 };
 use crate::service::{VectorDBService, run_server};
@@ -460,5 +460,78 @@ async fn test_create_collection_rpc() {
     assert_eq!(
         client.create_collection(request).await.unwrap_err().code(),
         tonic::Code::AlreadyExists
+    );
+}
+
+#[tokio::test]
+async fn test_get_list_and_delete_collection_rpc() {
+    let (server_addr, _temp_dir) = start_test_server().await.unwrap();
+    let mut client = create_test_client(server_addr).await.unwrap();
+
+    // creates "products" at dimension 3 with Cosine/Flat
+    let mut request = tonic::Request::new(CollectionId {
+        name: "products".to_string(),
+    });
+    append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+    let info = client.get_collection(request).await.unwrap().into_inner();
+    assert_eq!(info.dimension, 3);
+    assert_eq!(info.similarity, ProtoSimilarity::Cosine as i32);
+    assert_eq!(info.index_type, ProtoIndexType::Flat as i32);
+
+    // unknown name
+    let mut request = tonic::Request::new(CollectionId {
+        name: "nope".to_string(),
+    });
+    append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+    assert_eq!(
+        client.get_collection(request).await.unwrap_err().code(),
+        tonic::Code::NotFound
+    );
+
+    // list both collections
+    let mut request = tonic::Request::new(ListCollectionsRequest {});
+    append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+    let listed = client.list_collections(request).await.unwrap().into_inner();
+    let names: Vec<String> = listed
+        .collections
+        .into_iter()
+        .map(|c| c.collection_id.unwrap().name)
+        .collect();
+    assert_eq!(names, ["default", "products"].map(String::from));
+
+    // delete "products"
+    let mut request = tonic::Request::new(CollectionId {
+        name: "products".to_string(),
+    });
+    append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+    assert!(client.delete_collection(request).await.is_ok());
+
+    let mut request = tonic::Request::new(CollectionId {
+        name: "products".to_string(),
+    });
+    append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+    assert_eq!(
+        client.get_collection(request).await.unwrap_err().code(),
+        tonic::Code::NotFound
+    );
+
+    // deleting again is NotFound
+    let mut request = tonic::Request::new(CollectionId {
+        name: "products".to_string(),
+    });
+    append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+    assert_eq!(
+        client.delete_collection(request).await.unwrap_err().code(),
+        tonic::Code::NotFound
+    );
+
+    // deleting "default" is refused
+    let mut request = tonic::Request::new(CollectionId {
+        name: "default".to_string(),
+    });
+    append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+    assert_eq!(
+        client.delete_collection(request).await.unwrap_err().code(),
+        tonic::Code::FailedPrecondition
     );
 }

@@ -129,6 +129,20 @@ impl CollectionManager {
             })
     }
 
+    // returns specs of a collection (without opening anything)
+    pub fn describe(&self, name: &str) -> Result<CollectionSpec> {
+        let key = Self::resolve(name);
+
+        let specs = self.specs.read().map_err(|_| ApiError::LockError)?;
+
+        specs
+            .get(key)
+            .cloned()
+            .ok_or_else(|| ApiError::CollectionNotFound {
+                name: key.to_string(),
+            })
+    }
+
     fn resolve(name: &str) -> &str {
         if name.is_empty() {
             DEFAULT_COLLECTION

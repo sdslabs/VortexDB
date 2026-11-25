@@ -4,6 +4,7 @@ mod error;
 
 use std::sync::Arc;
 
+use api::collection::{CollectionManager, DEFAULT_COLLECTION};
 use config::ServerConfig;
 use defs::BoxError;
 use grpc::run_grpc_server;
@@ -26,15 +27,19 @@ async fn main() -> Result<(), BoxError> {
     }
     info!("gRPC server will listen on: {}", config.grpc_addr);
 
-    let vector_db = api::init_api(config.db_config)
-        .inspect_err(|err| error!("Failed to init API: {:?}", err))?;
-
-    let shared_db = Arc::new(vector_db);
-    info!("VectorDb initialized successfully");
+    // `CollectionManager::new` takes the collections root separately from the defaults
+    let data_path = config.db_config.data_path.clone();
+    let manager = Arc::new(
+        CollectionManager::new(data_path, config.db_config)
+            .inspect_err(|err| error!("Failed to init CollectionManager: {:?}", err))?,
+    );
+    info!("CollectionManager initialized successfully");
 
     // Spawn HTTP server task if enabled
     let http_handle = if !config.disable_http {
-        let db = Arc::clone(&shared_db);
+        let db = manager
+            .get(DEFAULT_COLLECTION)
+            .inspect_err(|err| error!("Failed to resolve the default collection: {:?}", err))?;
         let addr = config.http_addr;
         let keys = Arc::clone(&config.api_keys);
         Some(tokio::spawn(async move {
@@ -47,11 +52,11 @@ async fn main() -> Result<(), BoxError> {
 
     // Spawn gRPC server task
     let grpc_handle = {
-        let db = Arc::clone(&shared_db);
+        let manager = Arc::clone(&manager);
         let addr = config.grpc_addr;
         let keys = Arc::clone(&config.api_keys);
         let logging = config.logging;
-        tokio::spawn(async move { run_grpc_server(db, addr, keys, logging).await })
+        tokio::spawn(async move { run_grpc_server(manager, addr, keys, logging).await })
     };
 
     if let Some(http) = http_handle {

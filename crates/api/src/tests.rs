@@ -3,7 +3,7 @@ use super::*;
 // TODO: Add more exhaustive tests
 
 use defs::{ContentType, FilterMode::Post, Metadata};
-use serde_json::{Value, json};
+use serde_json::json;
 use snapshot::{engine::SnapshotEngine, registry::local::LocalRegistry};
 use std::sync::Mutex;
 use tempfile::{TempDir, tempdir};

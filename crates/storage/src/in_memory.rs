@@ -1,5 +1,6 @@
 use crate::StorageType;
 use crate::error::StorageError;
+use crate::serialization::StoredPoint;
 use crate::{StorageEngine, VectorPage, checkpoint::StorageCheckpoint};
 use bincode::{deserialize_from, serialize_into};
 use defs::{DenseVector, Payload, Point, PointId};
@@ -146,7 +147,8 @@ impl StorageEngine for MemoryStorage {
             })?;
 
         for point in &point_snapshot {
-            serialize_into(&mut writer, point).map_err(|source| StorageError::Serialization {
+            let stored = StoredPoint::from_point(point.clone())?;
+            serialize_into(&mut writer, &stored).map_err(|source| StorageError::Serialization {
                 id: point.id,
                 source,
             })?;
@@ -234,11 +236,12 @@ impl StorageEngine for MemoryStorage {
         let point_count = u64::from_le_bytes(count_bytes);
         let mut restored_points = BTreeMap::new();
         for _ in 0..point_count {
-            let point: Point =
+            let stored: StoredPoint =
                 deserialize_from(&mut reader).map_err(|source| StorageError::Deserialization {
                     id: PointId::nil(),
                     source,
                 })?;
+            let point = stored.into_point()?;
             restored_points.insert(point.id, point);
         }
 

@@ -1,7 +1,7 @@
 use super::*;
 
 use defs::{ContentType, Metadata};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::io::{Read, Write};
 use tempfile::{TempDir, tempdir};
 use uuid::Uuid;
@@ -14,7 +14,7 @@ fn test_payload(content: &str, metadata: Metadata) -> Payload {
     Payload {
         content_type: ContentType::Text,
         content: content.to_string(),
-        metadata: meta(json!({"age": 12})),
+        metadata,
     }
 }
 

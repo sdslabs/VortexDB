@@ -5,6 +5,7 @@ use crate::error::{
     self, RocksDbCheckpointIoSnafu, RocksDbCheckpointMsgSnafu, RocksDbCheckpointSnafu,
     RocksDbFlushSnafu, RocksDbInitializationSnafu, StorageError,
 };
+use crate::serialization::StoredPoint;
 use crate::{StorageEngine, StorageType, VectorPage};
 use bincode::{deserialize, serialize};
 use defs::{DenseVector, Payload, Point, PointId};
@@ -78,7 +79,8 @@ impl StorageEngine for RocksDbStorage {
             vector,
             payload,
         };
-        let value = serialize(&point).context(error::SerializationSnafu { id })?;
+        let value = serialize(&StoredPoint::from_point(point)?)
+            .context(error::SerializationSnafu { id })?;
 
         self.db
             .as_ref()
@@ -134,10 +136,12 @@ impl StorageEngine for RocksDbStorage {
             return Ok(None); // This should not return error but rather give None
         };
 
-        let value =
-            deserialize::<Point>(&value_serialized).context(error::DeserializationSnafu { id })?;
+        let stored: StoredPoint =
+            deserialize(&value_serialized).context(error::DeserializationSnafu { id })?;
 
-        Ok(value.payload)
+        let value = stored.into_point()?.payload;
+
+        Ok(value)
     }
 
     fn get_vector(&self, id: PointId) -> Result<Option<DenseVector>, StorageError> {
@@ -152,10 +156,10 @@ impl StorageEngine for RocksDbStorage {
             return Ok(None); // This should not return error but rather give None
         };
 
-        let value =
-            deserialize::<Point>(&value_serialized).context(error::DeserializationSnafu { id })?;
+        let stored: StoredPoint =
+            deserialize(&value_serialized).context(error::DeserializationSnafu { id })?;
 
-        Ok(value.vector)
+        Ok(stored.into_vector())
     }
 
     fn list_vectors(
@@ -180,8 +184,10 @@ impl StorageEngine for RocksDbStorage {
 
         for item in iter {
             let (_, v) = item.context(error::RocksDbIterationSnafu)?;
-            let point: Point =
+            let stored: StoredPoint =
                 deserialize(&v).context(error::DeserializationSnafu { id: offset })?;
+
+            let point = stored.into_point()?;
 
             let id = point.id;
 

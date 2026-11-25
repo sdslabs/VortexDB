@@ -120,6 +120,13 @@ impl From<storage::error::StorageError> for GrpcError {
             StorageError::Deserialization { id, source: _ } => GrpcError::Internal {
                 message: format!("failed to deserialize point {}", id),
             },
+            StorageError::MetadataSerialization { id, source: _ } => GrpcError::Internal {
+                message: format!("failed to serialize metadata of {}", id),
+            },
+            StorageError::MetadataDeserialization { id, source: _ } => GrpcError::Internal {
+                message: format!("failed to deserialize metadata of {}", id),
+            },
+
             StorageError::RocksDbInitialization {} => GrpcError::Internal {
                 message: "failed to initialize storage".to_string(),
             },

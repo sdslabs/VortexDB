@@ -317,6 +317,8 @@ fn execute_modal_action(app: &mut App) -> io::Result<()> {
                     similarity: Similarity::Cosine,
                     limit: k,
                     ef: None,
+                    filter: None,
+                    filter_mode: Default::default(),
                 })
                 .map_err(to_io)?;
 
@@ -371,6 +373,7 @@ fn execute_modal_action(app: &mut App) -> io::Result<()> {
                     let payload = Payload {
                         content_type: ContentType::Text,
                         content: trimmed_text.to_string(),
+                        metadata: Default::default(),
                     };
 
                     match db.insert(vector, payload).map_err(to_io) {
@@ -422,6 +425,7 @@ fn execute_modal_action(app: &mut App) -> io::Result<()> {
                     let payload = Payload {
                         content_type: ContentType::Image,
                         content: trimmed_path.to_string(),
+                        metadata: Default::default(),
                     };
 
                     match db.insert(vector, payload).map_err(to_io) {

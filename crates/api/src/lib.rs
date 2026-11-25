@@ -1,10 +1,9 @@
 use defs::{
-    DbError, Dimension, FilterMode, IndexedVector, SearchQueryInput, Similarity, SnapshottableDb,
+    DbError, DenseVector, Dimension, Filter, FilterMode, IndexedVector, Payload, Point, PointId,
+    PointInput, SearchQueryInput, Similarity, SnapshottableDb,
 };
-use defs::{DenseVector, Payload, Point, PointId, PointInput};
 use index::hnsw::{HnswConfig, HnswIndex};
 use index::kd_tree::{KDTree, KDTreeConfig};
-use std::iter::FilterMap;
 use std::path::{Path, PathBuf};
 use tempfile::tempdir;
 // use std::sync::atomic::{AtomicU64, Ordering};
@@ -148,8 +147,11 @@ impl VectorDb {
         let mut vectors =
             index.search_with_ef(query.vector, query.similarity, query.limit, query.ef)?;
 
-        if query.filter_mode == FilterMode::Post {
-            vectors = self.filter_ids(vectors, query.filter.as_ref())?;
+        match query.filter_mode {
+            FilterMode::NoFilter => {}
+            FilterMode::Post | FilterMode::Inline => {
+                vectors = self.filter_ids(vectors, query.filter.as_ref())?;
+            }
         }
         Ok(vectors)
     }
@@ -161,8 +163,11 @@ impl VectorDb {
         for query in queries {
             let mut found =
                 index.search_with_ef(query.vector, query.similarity, query.limit, query.ef)?;
-            if query.filter_mode == FilterMode::Post {
-                found = self.filter_ids(found, query.filter.as_ref())?;
+            match query.filter_mode {
+                FilterMode::NoFilter => {}
+                FilterMode::Post | FilterMode::Inline => {
+                    found = self.filter_ids(found, query.filter.as_ref())?;
+                }
             }
             results.push(found);
         }

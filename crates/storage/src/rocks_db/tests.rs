@@ -1,7 +1,7 @@
 use super::*;
 
-use defs::ContentType;
-use serde_json::{Value, json};
+use defs::{ContentType, Metadata};
+use serde_json::json;
 use uuid::Uuid;
 
 use tempfile::{TempDir, tempdir};

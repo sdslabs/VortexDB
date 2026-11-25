@@ -149,6 +149,8 @@ fn api_error_to_response(err: &ApiError) -> (StatusCode, String) {
             | StorageError::RocksDbIteration { .. }
             | StorageError::Serialization { .. }
             | StorageError::Deserialization { .. }
+            | StorageError::MetadataSerialization { .. }
+            | StorageError::MetadataDeserialization { .. }
             | StorageError::RocksDbCheckpoint { .. }
             | StorageError::RocksDbFlush { .. }
             | StorageError::RocksDbInitialization { .. }

@@ -57,12 +57,15 @@ impl VectorDb for VectorDBService {
                 ContentType::Text => defs::ContentType::Text,
                 ContentType::Image => defs::ContentType::Image,
             };
+        let payload_metadata = crate::convertor::proto_map_to_json(payload.metadata)
+            .map_err(|e| Status::invalid_argument(e))?;
 
         let point_id = self.vector_db.insert(
             dense_vector.unwrap().values,
             defs::Payload {
                 content_type: payload_type,
                 content: payload_content,
+                metadata: payload_metadata,
             },
         );
 
@@ -95,6 +98,7 @@ impl VectorDb for VectorDBService {
                 defs::ContentType::Image => ContentType::Image as i32,
             },
             content: p.content,
+            metadata: crate::convertor::json_map_to_proto(&p.metadata),
         });
 
         Ok(Response::new(Point {
@@ -131,6 +135,15 @@ impl VectorDb for VectorDBService {
             return Err(Status::invalid_argument("Limit must be greater than zero"));
         }
 
+        let filter = match search_request.filter {
+            Some(f) => {
+                crate::convertor::filter_from_proto(f).map_err(|e| Status::invalid_argument(e))?
+            }
+            None => None,
+        };
+        let filter_mode = crate::convertor::filter_mode_from_proto(search_request.filter_mode)
+            .map_err(|e| Status::invalid_argument(e))?;
+
         let result_point_ids = self
             .vector_db
             .search(SearchQueryInput {
@@ -138,6 +151,8 @@ impl VectorDb for VectorDBService {
                 similarity: *similarity,
                 limit: limit as usize,
                 ef: (search_request.ef > 0).then_some(search_request.ef as usize),
+                filter: filter,
+                filter_mode: filter_mode,
             })
             .map_err(|e| Status::from(crate::error::GrpcError::from(e)))?;
 
@@ -200,6 +215,7 @@ impl VectorDb for VectorDBService {
                     ContentType::Image => defs::ContentType::Image,
                 },
                 content: p.content,
+                metadata: crate::convertor::proto_map_to_json(p.metadata).unwrap_or_default(),
             });
 
             let id = self
@@ -232,6 +248,14 @@ impl VectorDb for VectorDBService {
                 .get(query.similarity as usize)
                 .ok_or(tonic::Status::invalid_argument("Invalid similarity"))?;
 
+            let filter = match query.filter {
+                Some(f) => crate::convertor::filter_from_proto(f)
+                    .map_err(|e| tonic::Status::invalid_argument(e))?,
+                None => None,
+            };
+            let filter_mode = crate::convertor::filter_mode_from_proto(query.filter_mode)
+                .map_err(|e| Status::invalid_argument(e))?;
+
             let ids = self
                 .vector_db
                 .search(SearchQueryInput {
@@ -242,6 +266,8 @@ impl VectorDb for VectorDBService {
                     similarity: *similarity,
                     limit: query.limit as usize,
                     ef: (query.ef > 0).then_some(query.ef as usize),
+                    filter: filter,
+                    filter_mode: filter_mode,
                 })
                 .map_err(|e| tonic::Status::from(GrpcError::from(e)))?;
 

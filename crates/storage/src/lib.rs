@@ -10,6 +10,7 @@ pub type VectorPage = (Vec<(PointId, DenseVector)>, PointId);
 pub mod error;
 pub mod in_memory;
 pub mod rocks_db;
+pub mod serialization;
 
 pub use error::{Result, StorageError};
 

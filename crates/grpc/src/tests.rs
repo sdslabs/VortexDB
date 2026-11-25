@@ -114,6 +114,7 @@ async fn test_insert_vector_rpc() {
         payload: Some(Payload {
             content_type: ContentType::Text as i32,
             content: "test".to_string(),
+            ..Default::default()
         }),
     });
     append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
@@ -228,6 +229,7 @@ async fn test_search_vector_rpc() {
         similarity: 0, // euclidean distance
         limit: 1,
         ef: 0,
+        ..Default::default()
     });
     append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
 
@@ -296,6 +298,7 @@ async fn test_readonly_key_can_search() {
         similarity: 0,
         limit: 1,
         ef: 0,
+        ..Default::default()
     });
     append_test_auth_header(&mut request, TEST_READONLY_BEARER_TOKEN);
 

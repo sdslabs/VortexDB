@@ -37,6 +37,8 @@ message SearchRequest {
   Similarity similarity = 2;
   uint64 limit = 3;
   uint64 ef = 4;
+  Filter filter = 5;
+  FilterMode filter_mode = 6;
 }
 
 
@@ -55,6 +57,42 @@ message Point {
   DenseVector vector = 3;
 }
 
+message Filter {
+  oneof filter_type{
+    FieldCondition condition = 1;
+    FilterList and = 2;
+    FilterList or = 3;
+    Filter not = 4;
+    FilterList xor = 5;
+  }
+}
+
+message FilterList {
+  repeated Filter filters = 1;
+}
+
+message FieldCondition {
+  string key = 1;
+  FilterOp op = 2;
+  Value value = 3;
+}
+enum FilterOp {
+  Eq = 0;
+  Neq = 1;
+  Lt = 2;
+  Leq = 3;
+  Gt = 4;
+  Gteq = 5;
+  In = 6;
+  Exists = 7;
+  NotExists = 8;
+}
+enum FilterMode {
+  NoFilter = 0;
+  Post = 1;
+  Inline = 2;
+}
+
 message PointID {
   UUID id = 1;
 }
@@ -71,10 +109,31 @@ enum ContentType {
   Text = 1;
 }
 
+message Struct {
+  map<string, Value> fields= 1;
+}
 message Payload {
   ContentType content_type = 1;
   string content = 2;
+  map<string , Value> metadata = 3;
 }
+
+message Value {
+  oneof kind {
+    int64 integer_value = 1;
+    double double_value = 2;
+    string string_value = 3;
+    bool bool_value = 4;
+    Struct struct_value = 5;
+    ListValue list_value = 6;
+    bool null_value = 7;
+  }
+}
+
+message ListValue {
+  repeated Value values = 1;
+}
+
 
 message InsertVectorsBatchRequest {
   repeated InsertVectorRequest vectors = 1;

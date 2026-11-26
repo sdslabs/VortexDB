@@ -1,5 +1,7 @@
 use super::*;
 
+use crate::collection::{CollectionManager, CollectionSpec, DEFAULT_COLLECTION};
+
 // TODO: Add more exhaustive tests
 
 use std::sync::Mutex;
@@ -448,4 +450,223 @@ fn test_snapshot_engine() {
         }
         std::mem::drop(db);
     }
+}
+
+fn collection_spec(name: &str) -> CollectionSpec {
+    CollectionSpec {
+        id: name.to_string(),
+        dimension: 4,
+        similarity: Similarity::Cosine,
+        index_type: IndexType::Flat,
+    }
+}
+
+fn create_test_manager() -> (CollectionManager, TempDir) {
+    let temp_dir = tempdir().unwrap();
+    let config = DbConfig {
+        storage_type: StorageType::RocksDb,
+        index_type: IndexType::Flat,
+        data_path: temp_dir.path().to_path_buf(),
+        dimension: 3,
+        similarity: Similarity::Cosine,
+        hnsw_config: HnswConfig::default(),
+        kd_tree_config: KDTreeConfig::default(),
+    };
+    let manager = CollectionManager::new(temp_dir.path().to_path_buf(), config).unwrap();
+    (manager, temp_dir)
+}
+
+#[test]
+fn test_collection_default_resolution() {
+    let (manager, _temp_dir) = create_test_manager();
+
+    assert!(manager.get(DEFAULT_COLLECTION).is_ok());
+    assert!(manager.get("").is_ok());
+
+    // unspecified name -> "default".
+    assert_eq!(
+        Arc::as_ptr(&manager.get("").unwrap()),
+        Arc::as_ptr(&manager.get(DEFAULT_COLLECTION).unwrap())
+    );
+
+    assert!(matches!(
+        manager.get("nope"),
+        Err(ApiError::CollectionNotFound { .. })
+    ));
+}
+
+#[test]
+fn test_create_and_fetch_collection() {
+    let (manager, temp_dir) = create_test_manager();
+
+    let created = manager.create(collection_spec("products")).unwrap();
+
+    // collection is at <DATA_PATH>/collections/<name>
+    assert!(
+        temp_dir
+            .path()
+            .join("collections")
+            .join("products")
+            .is_dir()
+    );
+
+    assert_eq!(
+        Arc::as_ptr(&created),
+        Arc::as_ptr(&manager.get("products").unwrap())
+    );
+
+    // check if it is a different instance from the default collection or not
+    assert_ne!(
+        Arc::as_ptr(&created),
+        Arc::as_ptr(&manager.get(DEFAULT_COLLECTION).unwrap())
+    );
+
+    // check if repeated name results in error or not
+    assert!(matches!(
+        manager.create(collection_spec("products")),
+        Err(ApiError::CollectionAlreadyExists { .. })
+    ));
+}
+
+#[test]
+fn test_create_rejects_invalid_names() {
+    let (manager, _temp_dir) = create_test_manager();
+
+    let long_name = "x".repeat(200);
+    for bad in ["", "../etc/passwd", "a/b", "with space", long_name.as_str()] {
+        assert!(
+            matches!(
+                manager.create(collection_spec(bad)),
+                Err(ApiError::InvalidCollectionName { .. })
+            ),
+            "expected {bad:?} to be rejected"
+        );
+    }
+}
+
+fn collection_ids(manager: &CollectionManager) -> Vec<String> {
+    manager.list().unwrap().into_iter().map(|s| s.id).collect()
+}
+
+#[test]
+fn test_list_collections_is_sorted() {
+    let (manager, _temp_dir) = create_test_manager();
+
+    assert_eq!(collection_ids(&manager), ["default"].map(String::from));
+
+    manager.create(collection_spec("products")).unwrap();
+    manager.create(collection_spec("analytics")).unwrap();
+
+    assert_eq!(
+        collection_ids(&manager),
+        ["analytics", "default", "products"].map(String::from)
+    );
+
+    let products = manager
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == "products")
+        .unwrap();
+    assert_eq!(products.dimension, 4);
+    assert_eq!(products.index_type, IndexType::Flat);
+}
+
+#[test]
+fn test_delete_collection() {
+    let (manager, temp_dir) = create_test_manager();
+
+    manager.create(collection_spec("products")).unwrap();
+    manager.delete("products").unwrap();
+
+    // no longer reachable
+    assert!(matches!(
+        manager.get("products"),
+        Err(ApiError::CollectionNotFound { .. })
+    ));
+    // no longer listed
+    assert_eq!(collection_ids(&manager), ["default"].map(String::from));
+    assert!(
+        !temp_dir
+            .path()
+            .join("collections")
+            .join("products")
+            .exists()
+    );
+}
+
+// #[test]
+// fn test_delete_default_is_refused() {
+//     let (manager, _temp_dir) = create_test_manager();
+
+//     assert!(matches!(
+//         manager.delete(DEFAULT_COLLECTION),
+//         Err(ApiError::ReservedCollection { .. })
+//     ));
+
+//     // the default collection is not deleted
+//     assert!(manager.get(DEFAULT_COLLECTION).is_ok());
+//     assert!(manager.get("").is_ok());
+// }
+
+#[test]
+fn test_delete_unknown_collection() {
+    let (manager, _temp_dir) = create_test_manager();
+
+    assert!(matches!(
+        manager.delete("nope"),
+        Err(ApiError::CollectionNotFound { .. })
+    ));
+}
+
+#[test]
+fn test_create_refuses_existing_directory() {
+    let (manager, temp_dir) = create_test_manager();
+
+    std::fs::create_dir_all(temp_dir.path().join("collections").join("products")).unwrap();
+
+    // refuse name rather than silently reopening the existing RocksDB
+    assert!(matches!(
+        manager.create(collection_spec("products")),
+        Err(ApiError::CollectionAlreadyExists { .. })
+    ));
+}
+
+#[test]
+fn test_collections_survive_restart() {
+    let dir = tempdir().unwrap();
+    let config = || DbConfig {
+        storage_type: StorageType::RocksDb,
+        index_type: IndexType::Flat,
+        data_path: dir.path().to_path_buf(),
+        dimension: 3,
+        similarity: Similarity::Cosine,
+        hnsw_config: HnswConfig::default(),
+        kd_tree_config: KDTreeConfig::default(),
+    };
+
+    // session A: create a collection and put a point in it
+    {
+        let manager = CollectionManager::new(dir.path().to_path_buf(), config()).unwrap();
+        let products = manager.create(collection_spec("products")).unwrap();
+        products
+            .insert(vec![1.0, 2.0, 3.0, 4.0], test_payload("old"))
+            .unwrap();
+    } // process "ends"
+
+    assert!(dir.path().join("catalog.json").is_file());
+
+    // session B: new manager but same data path
+    let manager = CollectionManager::new(dir.path().to_path_buf(), config()).unwrap();
+
+    // the collection is registered again, with its schema intact
+    assert!(manager.get("products").is_ok());
+    let spec = manager
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == "products")
+        .unwrap();
+    assert_eq!(spec.dimension, 4);
+    assert_eq!(spec.index_type, IndexType::Flat);
 }

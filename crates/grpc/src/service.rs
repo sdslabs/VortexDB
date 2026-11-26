@@ -5,14 +5,20 @@ use crate::error::GrpcError;
 use crate::interceptors;
 use crate::service::vectordb::{ContentType, Uuid};
 use crate::utils::log_rpc;
-use crate::{constants::SIMILARITY_PROTOBUFF_MAP, utils::ServerEndpoint};
+use crate::{
+    constants::{ROOT_PASSWORD_HEADER_KEY, SIMILARITY_PROTOBUFF_MAP},
+    utils::ServerEndpoint,
+};
+use api::collection::CollectionManager;
 use defs::SearchQueryInput;
 use tonic::{Request, Response, Status, service::InterceptorLayer, transport::Server};
 use tracing::{Level, event};
 use uuid::Uuid as UuidCrate;
 use vectordb::{
-    DenseVector, InsertVectorRequest, InsertVectorsBatchRequest, InsertVectorsBatchResponse, Point,
-    PointId, SearchPointsBatchRequest, SearchPointsBatchResponse, SearchRequest, SearchResponse,
+    CollectionId, CollectionInfo, DenseVector, InsertVectorRequest, InsertVectorsBatchRequest,
+    InsertVectorsBatchResponse, ListCollectionsRequest, ListCollectionsResponse, Point, PointId,
+    PointReference, SearchPointsBatchRequest, SearchPointsBatchResponse, SearchRequest,
+    SearchResponse,
     vector_db_server::{VectorDb, VectorDbServer},
 };
 
@@ -21,13 +27,86 @@ pub mod vectordb {
 }
 
 pub struct VectorDBService {
-    pub vector_db: Arc<api::VectorDb>,
+    pub manager: Arc<CollectionManager>,
+    pub root_password: Option<String>,
     pub logging: bool,
 }
 
 impl VectorDBService {
-    pub fn new(vector_db: Arc<api::VectorDb>, logging: bool) -> Self {
-        Self { vector_db, logging }
+    pub fn new(
+        manager: Arc<CollectionManager>,
+        root_password: Option<String>,
+        logging: bool,
+    ) -> Self {
+        Self {
+            manager,
+            root_password,
+            logging,
+        }
+    }
+
+    fn collection(&self, name: &str) -> Result<Arc<api::VectorDb>, Status> {
+        self.manager
+            .get(name)
+            .map_err(|e| Status::from(GrpcError::from(e)))
+    }
+
+    fn require_root_password<T>(&self, request: &Request<T>) -> Result<(), Status> {
+        let expected = self.root_password.as_deref().ok_or_else(|| {
+            Status::failed_precondition(
+                "collection lifecycle RPCs are disabled: VORTEXDB_ROOT_PASSWORD is not set",
+            )
+        })?;
+
+        let presented = request
+            .metadata()
+            .get(ROOT_PASSWORD_HEADER_KEY)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+
+        if defs::constant_time_eq(expected.as_bytes(), presented.as_bytes()) {
+            Ok(())
+        } else {
+            Err(Status::permission_denied("invalid root password"))
+        }
+    }
+}
+
+/// map the protobuf index-type enum onto the domain enum
+fn index_type_from_proto(value: i32) -> Result<index::IndexType, Status> {
+    match vectordb::IndexType::try_from(value) {
+        Ok(vectordb::IndexType::Flat) => Ok(index::IndexType::Flat),
+        Ok(vectordb::IndexType::KdTree) => Ok(index::IndexType::KDTree),
+        Ok(vectordb::IndexType::Hnsw) => Ok(index::IndexType::HNSW),
+        Err(_) => Err(Status::invalid_argument(format!(
+            "invalid index_type: {value}"
+        ))),
+    }
+}
+
+fn similarity_to_proto(similarity: defs::Similarity) -> i32 {
+    match similarity {
+        defs::Similarity::Euclidean => vectordb::Similarity::Euclidean as i32,
+        defs::Similarity::Manhattan => vectordb::Similarity::Manhattan as i32,
+        defs::Similarity::Hamming => vectordb::Similarity::Hamming as i32,
+        defs::Similarity::Cosine => vectordb::Similarity::Cosine as i32,
+    }
+}
+
+fn index_type_to_proto(index_type: index::IndexType) -> i32 {
+    match index_type {
+        index::IndexType::Flat => vectordb::IndexType::Flat as i32,
+        index::IndexType::KDTree => vectordb::IndexType::KdTree as i32,
+        index::IndexType::HNSW => vectordb::IndexType::Hnsw as i32,
+    }
+}
+
+fn collection_info(spec: api::collection::CollectionSpec) -> CollectionInfo {
+    CollectionInfo {
+        collection_id: Some(CollectionId { name: spec.id }),
+        dimension: spec.dimension as u64,
+        similarity: similarity_to_proto(spec.similarity),
+        index_type: index_type_to_proto(spec.index_type),
     }
 }
 
@@ -58,7 +137,14 @@ impl VectorDb for VectorDBService {
                 ContentType::Image => defs::ContentType::Image,
             };
 
-        let point_id = self.vector_db.insert(
+        let c_id = inner_request
+            .collection_id
+            .map(|c| c.name)
+            .unwrap_or_default();
+
+        let db = self.collection(&c_id)?;
+
+        let point_id = db.insert(
             dense_vector.unwrap().values,
             defs::Payload {
                 content_type: payload_type,
@@ -75,14 +161,26 @@ impl VectorDb for VectorDBService {
         }))
     }
 
-    async fn get_point(&self, request: Request<PointId>) -> Result<Response<Point>, Status> {
+    async fn get_point(&self, request: Request<PointReference>) -> Result<Response<Point>, Status> {
         log_rpc("get_point", self.logging);
 
         let inner_request = request.into_inner();
 
-        let point_id = inner_request.id.unwrap_or_default().value;
-        let point_opt = self
-            .vector_db
+        let point_id = inner_request
+            .id
+            .unwrap_or_default()
+            .id
+            .unwrap_or_default()
+            .value;
+
+        let c_id = inner_request
+            .collection_id
+            .map(|c| c.name)
+            .unwrap_or_default();
+
+        let db = self.collection(&c_id)?;
+
+        let point_opt = db
             .get(UuidCrate::from_str(&point_id).unwrap())
             .map_err(|e| Status::from(crate::error::GrpcError::from(e)))?;
 
@@ -131,8 +229,14 @@ impl VectorDb for VectorDBService {
             return Err(Status::invalid_argument("Limit must be greater than zero"));
         }
 
-        let result_point_ids = self
-            .vector_db
+        let c_id = search_request
+            .collection_id
+            .map(|c| c.name)
+            .unwrap_or_default();
+
+        let db = self.collection(&c_id)?;
+
+        let result_point_ids = db
             .search(SearchQueryInput {
                 vector: query_vect.values,
                 similarity: *similarity,
@@ -156,16 +260,27 @@ impl VectorDb for VectorDBService {
         }))
     }
 
-    async fn delete_point(&self, request: Request<PointId>) -> Result<Response<()>, Status> {
+    async fn delete_point(&self, request: Request<PointReference>) -> Result<Response<()>, Status> {
         log_rpc("delete_point", self.logging);
         interceptors::require_write_role(&request)?;
 
-        let point_id = request.into_inner().id.unwrap_or_default().value;
+        let delete_request = request.into_inner();
 
-        match self
-            .vector_db
-            .delete(UuidCrate::from_str(&point_id).unwrap())
-        {
+        let point_id = delete_request
+            .id
+            .unwrap_or_default()
+            .id
+            .unwrap_or_default()
+            .value;
+
+        let c_id = delete_request
+            .collection_id
+            .map(|c| c.name)
+            .unwrap_or_default();
+
+        let db = self.collection(&c_id)?;
+
+        match db.delete(UuidCrate::from_str(&point_id).unwrap()) {
             Ok(found) => {
                 if found {
                     Ok(Response::new(()))
@@ -185,6 +300,8 @@ impl VectorDb for VectorDBService {
         let req = request.into_inner();
         let mut ids = Vec::with_capacity(req.vectors.len());
 
+        // Extract CollectionID for each vector and check if all are same or not
+
         for vec in req.vectors {
             let payload = vec.payload.map(|p| defs::Payload {
                 content_type: match ContentType::try_from(p.content_type)
@@ -196,8 +313,13 @@ impl VectorDb for VectorDBService {
                 content: p.content,
             });
 
-            let id = self
-                .vector_db
+            let c_id = vec.collection_id.map(|c| c.name).unwrap_or_default();
+
+            // TODO : Check for same c_id throughout the all vectors
+
+            let db = self.collection(&c_id)?;
+
+            let id = db
                 .insert(
                     vec.vector.unwrap_or_default().values,
                     payload.unwrap_or_default(),
@@ -226,8 +348,11 @@ impl VectorDb for VectorDBService {
                 .get(query.similarity as usize)
                 .ok_or(tonic::Status::invalid_argument("Invalid similarity"))?;
 
-            let ids = self
-                .vector_db
+            let c_id = query.collection_id.map(|c| c.name).unwrap_or_default();
+
+            let db = self.collection(&c_id)?;
+
+            let ids = db
                 .search(SearchQueryInput {
                     vector: query
                         .query_vector
@@ -253,7 +378,94 @@ impl VectorDb for VectorDBService {
 
         Ok(tonic::Response::new(SearchPointsBatchResponse { results }))
     }
+
+    async fn create_collection(
+        &self,
+        request: Request<CollectionInfo>,
+    ) -> Result<Response<CollectionInfo>, Status> {
+        log_rpc("create_collection", self.logging);
+        interceptors::require_write_role(&request)?;
+        self.require_root_password(&request)?;
+
+        let info = request.into_inner();
+
+        let name = info.collection_id.map(|c| c.name).unwrap_or_default();
+
+        let similarity = *SIMILARITY_PROTOBUFF_MAP
+            .get(info.similarity as usize)
+            .ok_or(Status::invalid_argument("Invalid similarity"))?;
+
+        let index_type = index_type_from_proto(info.index_type)?;
+
+        let spec = api::collection::CollectionSpec {
+            id: name.clone(),
+            dimension: info.dimension as usize,
+            similarity,
+            index_type,
+        };
+
+        self.manager
+            .create(spec)
+            .map_err(|e| Status::from(GrpcError::from(e)))?;
+
+        Ok(Response::new(CollectionInfo {
+            collection_id: Some(CollectionId { name }),
+            dimension: info.dimension,
+            similarity: info.similarity,
+            index_type: info.index_type,
+        }))
+    }
+
+    async fn get_collection(
+        &self,
+        request: Request<CollectionId>,
+    ) -> Result<Response<CollectionInfo>, Status> {
+        log_rpc("get_collection", self.logging);
+
+        let name = request.into_inner().name;
+
+        let spec = self
+            .manager
+            .describe(&name)
+            .map_err(|e| Status::from(GrpcError::from(e)))?;
+
+        Ok(Response::new(collection_info(spec)))
+    }
+
+    async fn list_collections(
+        &self,
+        _request: Request<ListCollectionsRequest>,
+    ) -> Result<Response<ListCollectionsResponse>, Status> {
+        log_rpc("list_collections", self.logging);
+
+        let specs = self
+            .manager
+            .list()
+            .map_err(|e| Status::from(GrpcError::from(e)))?;
+
+        Ok(Response::new(ListCollectionsResponse {
+            collections: specs.into_iter().map(collection_info).collect(),
+        }))
+    }
+
+    async fn delete_collection(
+        &self,
+        request: Request<CollectionId>,
+    ) -> Result<Response<()>, Status> {
+        log_rpc("delete_collection", self.logging);
+        interceptors::require_write_role(&request)?;
+        self.require_root_password(&request)?;
+
+        let name = request.into_inner().name;
+
+        self.manager
+            .delete(&name)
+            .map_err(|e| Status::from(GrpcError::from(e)))?;
+
+        Ok(Response::new(()))
+    }
 }
+
 pub async fn run_server(
     vector_db_service: VectorDBService,
     endpoint: ServerEndpoint,

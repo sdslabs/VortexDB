@@ -1,4 +1,4 @@
-use crate::constants::AUTHORIZATION_HEADER_KEY;
+use crate::constants::{AUTHORIZATION_HEADER_KEY, ROOT_PASSWORD_HEADER_KEY};
 use crate::service::vectordb::vector_db_client::VectorDbClient;
 use crate::service::vectordb::{
     CollectionId, CollectionInfo, ContentType, DenseVector, IndexType as ProtoIndexType,
@@ -20,6 +20,7 @@ use tonic::transport::Channel;
 
 const TEST_AUTH_BEARER_TOKEN: &str = "123";
 const TEST_READONLY_BEARER_TOKEN: &str = "456";
+const TEST_ROOT_PASSWORD: &str = "root-secret";
 
 fn append_test_auth_header<T>(request: &mut tonic::Request<T>, token: &str) {
     let auth_value = format!("Bearer {}", token);
@@ -28,7 +29,19 @@ fn append_test_auth_header<T>(request: &mut tonic::Request<T>, token: &str) {
         .insert(AUTHORIZATION_HEADER_KEY, auth_value.parse().unwrap());
 }
 
+fn append_root_password<T>(request: &mut tonic::Request<T>, password: &str) {
+    request
+        .metadata_mut()
+        .insert(ROOT_PASSWORD_HEADER_KEY, password.parse().unwrap());
+}
+
 async fn start_test_server() -> Result<(SocketAddr, TempDir), Box<dyn std::error::Error>> {
+    start_test_server_with_root_password(Some(TEST_ROOT_PASSWORD)).await
+}
+
+async fn start_test_server_with_root_password(
+    root_password: Option<&str>,
+) -> Result<(SocketAddr, TempDir), Box<dyn std::error::Error>> {
     // using a temporary directory for db datapath
     let temp_dir = tempdir().unwrap();
 
@@ -66,7 +79,8 @@ async fn start_test_server() -> Result<(SocketAddr, TempDir), Box<dyn std::error
         },
     ]));
 
-    let vector_db_service = VectorDBService::new(Arc::new(manager), false);
+    let vector_db_service =
+        VectorDBService::new(Arc::new(manager), root_password.map(str::to_string), false);
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let listener_addr = listener.local_addr()?;
@@ -420,6 +434,7 @@ async fn test_create_collection_rpc() {
     // create a collection whose dimension differs from 'default' (which is 3)
     let mut request = tonic::Request::new(new_collection("analytics", 4));
     append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+    append_root_password(&mut request, TEST_ROOT_PASSWORD);
 
     let created = client
         .create_collection(request)
@@ -457,6 +472,7 @@ async fn test_create_collection_rpc() {
     // creating the same name twice is refused
     let mut request = tonic::Request::new(new_collection("analytics", 4));
     append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+    append_root_password(&mut request, TEST_ROOT_PASSWORD);
     assert_eq!(
         client.create_collection(request).await.unwrap_err().code(),
         tonic::Code::AlreadyExists
@@ -504,6 +520,7 @@ async fn test_get_list_and_delete_collection_rpc() {
         name: "products".to_string(),
     });
     append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+    append_root_password(&mut request, TEST_ROOT_PASSWORD);
     assert!(client.delete_collection(request).await.is_ok());
 
     let mut request = tonic::Request::new(CollectionId {
@@ -520,6 +537,7 @@ async fn test_get_list_and_delete_collection_rpc() {
         name: "products".to_string(),
     });
     append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+    append_root_password(&mut request, TEST_ROOT_PASSWORD);
     assert_eq!(
         client.delete_collection(request).await.unwrap_err().code(),
         tonic::Code::NotFound
@@ -530,8 +548,64 @@ async fn test_get_list_and_delete_collection_rpc() {
         name: "default".to_string(),
     });
     append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+    append_root_password(&mut request, TEST_ROOT_PASSWORD);
     assert_eq!(
         client.delete_collection(request).await.unwrap_err().code(),
         tonic::Code::FailedPrecondition
     );
+}
+
+#[tokio::test]
+async fn test_lifecycle_rpcs_require_root_password() {
+    let (server_addr, _temp_dir) = start_test_server().await.unwrap();
+    let mut client = create_test_client(server_addr).await.unwrap();
+
+    // no root-pwd metadata at all
+    let mut request = tonic::Request::new(new_collection("analytics", 4));
+    append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+    assert_eq!(
+        client.create_collection(request).await.unwrap_err().code(),
+        tonic::Code::PermissionDenied
+    );
+
+    // wrong pwd
+    let mut request = tonic::Request::new(new_collection("analytics", 4));
+    append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+    append_root_password(&mut request, "not-the-password");
+    assert_eq!(
+        client.create_collection(request).await.unwrap_err().code(),
+        tonic::Code::PermissionDenied
+    );
+
+    // delete without the pwd
+    let mut request = tonic::Request::new(CollectionId {
+        name: "products".to_string(),
+    });
+    append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+    assert_eq!(
+        client.delete_collection(request).await.unwrap_err().code(),
+        tonic::Code::PermissionDenied
+    );
+
+    let mut request = tonic::Request::new(ListCollectionsRequest {});
+    append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+    assert!(client.list_collections(request).await.is_ok());
+}
+
+#[tokio::test]
+async fn test_lifecycle_rpcs_disabled_without_configured_password() {
+    let (server_addr, _temp_dir) = start_test_server_with_root_password(None).await.unwrap();
+    let mut client = create_test_client(server_addr).await.unwrap();
+
+    let mut request = tonic::Request::new(new_collection("analytics", 4));
+    append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+    append_root_password(&mut request, "anything");
+    assert_eq!(
+        client.create_collection(request).await.unwrap_err().code(),
+        tonic::Code::FailedPrecondition
+    );
+
+    let mut request = tonic::Request::new(ListCollectionsRequest {});
+    append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+    assert!(client.list_collections(request).await.is_ok());
 }

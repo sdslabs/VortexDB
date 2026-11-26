@@ -17,7 +17,7 @@ use crate::constants::{
     ENV_GRPC_HOST, ENV_GRPC_PORT, ENV_HNSW_EF, ENV_HNSW_EF_CONSTRUCTION, ENV_HNSW_M, ENV_HNSW_M0,
     ENV_HNSW_MAX_LAYER, ENV_HTTP_HOST, ENV_HTTP_PORT, ENV_INDEX_TYPE,
     ENV_KD_TREE_BALANCE_THRESHOLD, ENV_KD_TREE_DELETE_REBUILD_RATIO, ENV_KEYS_FILE, ENV_LOGGING,
-    ENV_SIMILARITY, ENV_STORAGE_TYPE,
+    ENV_ROOT_PASSWORD, ENV_SIMILARITY, ENV_STORAGE_TYPE,
 };
 pub use crate::error::{ConfigError, Result};
 
@@ -26,6 +26,7 @@ pub struct ServerConfig {
     pub http_addr: SocketAddr,
     pub grpc_addr: SocketAddr,
     pub api_keys: Arc<ApiKeyStore>,
+    pub root_password: Option<String>,
     pub db_config: DbConfig,
     pub logging: bool,
     pub disable_http: bool,
@@ -213,10 +214,23 @@ impl ServerConfig {
             kd_tree_config,
         };
 
+        let root_password = match env::var(ENV_ROOT_PASSWORD) {
+            Ok(value) if !value.is_empty() => Some(value),
+            _ => {
+                event!(
+                    Level::WARN,
+                    "{} not defined, collection lifecycle RPCs will be disabled",
+                    ENV_ROOT_PASSWORD
+                );
+                None
+            }
+        };
+
         Ok(ServerConfig {
             http_addr,
             grpc_addr,
             api_keys,
+            root_password,
             db_config,
             logging,
             disable_http,

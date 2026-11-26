@@ -3,6 +3,7 @@ pub const ENV_HTTP_PORT: &str = "HTTP_PORT";
 pub const ENV_GRPC_HOST: &str = "GRPC_HOST";
 pub const ENV_GRPC_PORT: &str = "GRPC_PORT";
 pub const ENV_KEYS_FILE: &str = "VORTEXDB_KEYS_FILE";
+pub const ENV_ROOT_PASSWORD: &str = "VORTEXDB_ROOT_PASSWORD";
 pub const ENV_STORAGE_TYPE: &str = "STORAGE_TYPE";
 pub const ENV_INDEX_TYPE: &str = "INDEX_TYPE";
 pub const ENV_DIMENSION: &str = "DIMENSION";

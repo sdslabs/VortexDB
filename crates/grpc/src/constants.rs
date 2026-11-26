@@ -13,3 +13,4 @@ pub const DEFAULT_PORT: &str = "8080";
 
 pub const SIMILARITY_PROTOBUFF_MAP: [Similarity; 4] = [Euclidean, Manhattan, Hamming, Cosine];
 pub const AUTHORIZATION_HEADER_KEY: &str = "authorization";
+pub const ROOT_PASSWORD_HEADER_KEY: &str = "root-password";

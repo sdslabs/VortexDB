@@ -5,7 +5,10 @@ use crate::error::GrpcError;
 use crate::interceptors;
 use crate::service::vectordb::{ContentType, Uuid};
 use crate::utils::log_rpc;
-use crate::{constants::SIMILARITY_PROTOBUFF_MAP, utils::ServerEndpoint};
+use crate::{
+    constants::{ROOT_PASSWORD_HEADER_KEY, SIMILARITY_PROTOBUFF_MAP},
+    utils::ServerEndpoint,
+};
 use api::collection::CollectionManager;
 use defs::SearchQueryInput;
 use tonic::{Request, Response, Status, service::InterceptorLayer, transport::Server};
@@ -25,18 +28,47 @@ pub mod vectordb {
 
 pub struct VectorDBService {
     pub manager: Arc<CollectionManager>,
+    pub root_password: Option<String>,
     pub logging: bool,
 }
 
 impl VectorDBService {
-    pub fn new(manager: Arc<CollectionManager>, logging: bool) -> Self {
-        Self { manager, logging }
+    pub fn new(
+        manager: Arc<CollectionManager>,
+        root_password: Option<String>,
+        logging: bool,
+    ) -> Self {
+        Self {
+            manager,
+            root_password,
+            logging,
+        }
     }
 
     fn collection(&self, name: &str) -> Result<Arc<api::VectorDb>, Status> {
         self.manager
             .get(name)
             .map_err(|e| Status::from(GrpcError::from(e)))
+    }
+
+    fn require_root_password<T>(&self, request: &Request<T>) -> Result<(), Status> {
+        let expected = self.root_password.as_deref().ok_or_else(|| {
+            Status::failed_precondition(
+                "collection lifecycle RPCs are disabled: VORTEXDB_ROOT_PASSWORD is not set",
+            )
+        })?;
+
+        let presented = request
+            .metadata()
+            .get(ROOT_PASSWORD_HEADER_KEY)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+
+        if defs::constant_time_eq(expected.as_bytes(), presented.as_bytes()) {
+            Ok(())
+        } else {
+            Err(Status::permission_denied("invalid root password"))
+        }
     }
 }
 
@@ -352,9 +384,8 @@ impl VectorDb for VectorDBService {
         request: Request<CollectionInfo>,
     ) -> Result<Response<CollectionInfo>, Status> {
         log_rpc("create_collection", self.logging);
-
-        // TODO: replace with the root-password check
         interceptors::require_write_role(&request)?;
+        self.require_root_password(&request)?;
 
         let info = request.into_inner();
 
@@ -422,9 +453,8 @@ impl VectorDb for VectorDBService {
         request: Request<CollectionId>,
     ) -> Result<Response<()>, Status> {
         log_rpc("delete_collection", self.logging);
-
-        // TODO: replace with the root-password check
         interceptors::require_write_role(&request)?;
+        self.require_root_password(&request)?;
 
         let name = request.into_inner().name;
 

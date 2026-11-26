@@ -16,9 +16,10 @@ pub async fn run_grpc_server(
     manager: Arc<CollectionManager>,
     addr: SocketAddr,
     keys: Arc<defs::ApiKeyStore>,
+    root_password: Option<String>,
     logging: bool,
 ) -> Result<(), BoxError> {
-    let vector_db_service = VectorDBService::new(manager, logging);
+    let vector_db_service = VectorDBService::new(manager, root_password, logging);
     run_server(vector_db_service, ServerEndpoint::Address(addr), keys)
         .await
         .map_err(|e| -> BoxError { e.to_string().into() })

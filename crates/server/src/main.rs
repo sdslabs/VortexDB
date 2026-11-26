@@ -55,8 +55,11 @@ async fn main() -> Result<(), BoxError> {
         let manager = Arc::clone(&manager);
         let addr = config.grpc_addr;
         let keys = Arc::clone(&config.api_keys);
+        let root_password = config.root_password;
         let logging = config.logging;
-        tokio::spawn(async move { run_grpc_server(manager, addr, keys, logging).await })
+        tokio::spawn(async move {
+            run_grpc_server(manager, addr, keys, root_password, logging).await
+        })
     };
 
     if let Some(http) = http_handle {

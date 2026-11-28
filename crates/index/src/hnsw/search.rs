@@ -205,6 +205,7 @@ impl HnswIndex {
             // The list has room: just add p, no need to compute distances or sort
             if list.len() < m {
                 if !list.contains(&p) {
+                    list.reserve_exact(1);
                     list.push(p);
                 }
                 continue;

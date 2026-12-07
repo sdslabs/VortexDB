@@ -345,7 +345,7 @@ async fn test_readonly_key_can_search() {
 
 fn collection(name: &str) -> Option<CollectionId> {
     Some(CollectionId {
-        name: name.to_string(),
+        id: name.to_string(),
     })
 }
 
@@ -418,7 +418,7 @@ async fn test_points_are_isolated_per_collection() {
 fn new_collection(name: &str, dimension: u64) -> CollectionInfo {
     CollectionInfo {
         collection_id: Some(CollectionId {
-            name: name.to_string(),
+            id: name.to_string(),
         }),
         dimension,
         similarity: ProtoSimilarity::Cosine as i32,
@@ -442,7 +442,7 @@ async fn test_create_collection_rpc() {
         .unwrap()
         .into_inner();
     assert_eq!(created.dimension, 4);
-    assert_eq!(created.collection_id.unwrap().name, "analytics");
+    assert_eq!(created.collection_id.unwrap().id, "analytics");
 
     // the new collection is immediately usable, at its own dimension
     let mut request = tonic::Request::new(InsertVectorRequest {
@@ -486,7 +486,7 @@ async fn test_get_list_and_delete_collection_rpc() {
 
     // creates "products" at dimension 3 with Cosine/Flat
     let mut request = tonic::Request::new(CollectionId {
-        name: "products".to_string(),
+        id: "products".to_string(),
     });
     append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
     let info = client.get_collection(request).await.unwrap().into_inner();
@@ -496,7 +496,7 @@ async fn test_get_list_and_delete_collection_rpc() {
 
     // unknown name
     let mut request = tonic::Request::new(CollectionId {
-        name: "nope".to_string(),
+        id: "nope".to_string(),
     });
     append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
     assert_eq!(
@@ -511,20 +511,20 @@ async fn test_get_list_and_delete_collection_rpc() {
     let names: Vec<String> = listed
         .collections
         .into_iter()
-        .map(|c| c.collection_id.unwrap().name)
+        .map(|c| c.collection_id.unwrap().id)
         .collect();
     assert_eq!(names, ["default", "products"].map(String::from));
 
     // delete "products"
     let mut request = tonic::Request::new(CollectionId {
-        name: "products".to_string(),
+        id: "products".to_string(),
     });
     append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
     append_root_password(&mut request, TEST_ROOT_PASSWORD);
     assert!(client.delete_collection(request).await.is_ok());
 
     let mut request = tonic::Request::new(CollectionId {
-        name: "products".to_string(),
+        id: "products".to_string(),
     });
     append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
     assert_eq!(
@@ -534,7 +534,7 @@ async fn test_get_list_and_delete_collection_rpc() {
 
     // deleting again is NotFound
     let mut request = tonic::Request::new(CollectionId {
-        name: "products".to_string(),
+        id: "products".to_string(),
     });
     append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
     append_root_password(&mut request, TEST_ROOT_PASSWORD);
@@ -545,7 +545,7 @@ async fn test_get_list_and_delete_collection_rpc() {
 
     // deleting "default" is refused
     let mut request = tonic::Request::new(CollectionId {
-        name: "default".to_string(),
+        id: "default".to_string(),
     });
     append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
     append_root_password(&mut request, TEST_ROOT_PASSWORD);
@@ -579,7 +579,7 @@ async fn test_lifecycle_rpcs_require_root_password() {
 
     // delete without the pwd
     let mut request = tonic::Request::new(CollectionId {
-        name: "products".to_string(),
+        id: "products".to_string(),
     });
     append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
     assert_eq!(

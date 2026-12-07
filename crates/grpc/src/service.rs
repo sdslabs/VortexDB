@@ -103,7 +103,7 @@ fn index_type_to_proto(index_type: index::IndexType) -> i32 {
 
 fn collection_info(spec: api::collection::CollectionSpec) -> CollectionInfo {
     CollectionInfo {
-        collection_id: Some(CollectionId { name: spec.id }),
+        collection_id: Some(CollectionId { id: spec.id }),
         dimension: spec.dimension as u64,
         similarity: similarity_to_proto(spec.similarity),
         index_type: index_type_to_proto(spec.index_type),
@@ -139,7 +139,7 @@ impl VectorDb for VectorDBService {
 
         let c_id = inner_request
             .collection_id
-            .map(|c| c.name)
+            .map(|c| c.id)
             .unwrap_or_default();
 
         let db = self.collection(&c_id)?;
@@ -175,7 +175,7 @@ impl VectorDb for VectorDBService {
 
         let c_id = inner_request
             .collection_id
-            .map(|c| c.name)
+            .map(|c| c.id)
             .unwrap_or_default();
 
         let db = self.collection(&c_id)?;
@@ -231,7 +231,7 @@ impl VectorDb for VectorDBService {
 
         let c_id = search_request
             .collection_id
-            .map(|c| c.name)
+            .map(|c| c.id)
             .unwrap_or_default();
 
         let db = self.collection(&c_id)?;
@@ -275,7 +275,7 @@ impl VectorDb for VectorDBService {
 
         let c_id = delete_request
             .collection_id
-            .map(|c| c.name)
+            .map(|c| c.id)
             .unwrap_or_default();
 
         let db = self.collection(&c_id)?;
@@ -313,7 +313,7 @@ impl VectorDb for VectorDBService {
                 content: p.content,
             });
 
-            let c_id = vec.collection_id.map(|c| c.name).unwrap_or_default();
+            let c_id = vec.collection_id.map(|c| c.id).unwrap_or_default();
 
             // TODO : Check for same c_id throughout the all vectors
 
@@ -348,7 +348,7 @@ impl VectorDb for VectorDBService {
                 .get(query.similarity as usize)
                 .ok_or(tonic::Status::invalid_argument("Invalid similarity"))?;
 
-            let c_id = query.collection_id.map(|c| c.name).unwrap_or_default();
+            let c_id = query.collection_id.map(|c| c.id).unwrap_or_default();
 
             let db = self.collection(&c_id)?;
 
@@ -389,7 +389,7 @@ impl VectorDb for VectorDBService {
 
         let info = request.into_inner();
 
-        let name = info.collection_id.map(|c| c.name).unwrap_or_default();
+        let name = info.collection_id.map(|c| c.id).unwrap_or_default();
 
         let similarity = *SIMILARITY_PROTOBUFF_MAP
             .get(info.similarity as usize)
@@ -409,7 +409,7 @@ impl VectorDb for VectorDBService {
             .map_err(|e| Status::from(GrpcError::from(e)))?;
 
         Ok(Response::new(CollectionInfo {
-            collection_id: Some(CollectionId { name }),
+            collection_id: Some(CollectionId { id: name }),
             dimension: info.dimension,
             similarity: info.similarity,
             index_type: info.index_type,
@@ -422,7 +422,7 @@ impl VectorDb for VectorDBService {
     ) -> Result<Response<CollectionInfo>, Status> {
         log_rpc("get_collection", self.logging);
 
-        let name = request.into_inner().name;
+        let name = request.into_inner().id;
 
         let spec = self
             .manager
@@ -456,7 +456,7 @@ impl VectorDb for VectorDBService {
         interceptors::require_write_role(&request)?;
         self.require_root_password(&request)?;
 
-        let name = request.into_inner().name;
+        let name = request.into_inner().id;
 
         self.manager
             .delete(&name)

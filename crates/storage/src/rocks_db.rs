@@ -6,7 +6,7 @@ use crate::error::{
     RocksDbFlushSnafu, RocksDbInitializationSnafu, StorageError,
 };
 use crate::serialization::StoredPoint;
-use crate::{StorageEngine, StorageType, VectorPage};
+use crate::{PointPage, StorageEngine, StorageType, VectorPage};
 use bincode::{deserialize, serialize};
 use defs::{DenseVector, Payload, Point, PointId};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
@@ -201,6 +201,45 @@ impl StorageEngine for RocksDbStorage {
                 if result.len() == limit {
                     break;
                 }
+            }
+        }
+        Ok(Some((result, last_id)))
+    }
+
+    fn list_points(
+        &self,
+        offset: PointId,
+        limit: usize,
+    ) -> Result<Option<PointPage>, StorageError> {
+        if limit < 1 {
+            return Ok(None);
+        }
+
+        let mut result = Vec::with_capacity(limit);
+        let iter = self
+            .db
+            .as_ref()
+            .context(error::RocksDbInitializationSnafu {})?
+            .iterator(rocksdb::IteratorMode::From(
+                offset.to_string().as_bytes(),
+                rocksdb::Direction::Forward,
+            ));
+        let mut last_id = offset;
+
+        for item in iter {
+            let (_, v) = item.context(error::RocksDbIterationSnafu)?;
+            let stored: StoredPoint =
+                deserialize(&v).context(error::DeserializationSnafu { id: offset })?;
+            let point = stored.into_point()?;
+            let id = point.id;
+
+            if id <= offset {
+                continue;
+            }
+            last_id = id;
+            result.push(point);
+            if result.len() == limit {
+                break;
             }
         }
         Ok(Some((result, last_id)))

@@ -1187,6 +1187,7 @@ dependencies = [
  "defs",
  "rand",
  "serde",
+ "serde_json",
  "snafu",
  "storage",
  "uuid",

@@ -9,6 +9,7 @@ use defs::{
     DenseVector, Payload, Point, PointId, SearchQueryInput, SearchResponse,
 };
 use index::error::IndexError;
+use index::payload::FieldType;
 use serde::{Deserialize, Serialize};
 use storage::error::StorageError;
 use tracing::error;
@@ -24,6 +25,12 @@ pub struct InsertRequest {
 #[derive(Serialize, Deserialize)]
 pub struct InsertResponse {
     pub point_id: PointId,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct CreateIndexRequest {
+    pub field_name: String,
+    pub field_schema: String,
 }
 
 pub async fn root_handler() -> &'static str {
@@ -127,6 +134,50 @@ pub async fn batch_search_handler(
     Ok(Json(BatchSearchResponse { results }))
 }
 
+pub async fn create_index_handler(
+    State(state): State<AppState>,
+    Json(request): Json<CreateIndexRequest>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let Some(schema) = FieldType::parse(&request.field_schema) else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("unknown field_schema '{}'", request.field_schema),
+        ));
+    };
+
+    state
+        .db
+        .create_index(&request.field_name, schema)
+        .map_err(|e| {
+            error!("Failed to create index: {:?}", e);
+            api_error_to_response(&e)
+        })?;
+
+    Ok(StatusCode::CREATED)
+}
+
+pub async fn list_indexes_handler(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<String>>, (StatusCode, String)> {
+    let fields = state.db.list_indexes().map_err(|e| {
+        error!("Failed to list indexes: {:?}", e);
+        api_error_to_response(&e)
+    })?;
+
+    Ok(Json(fields))
+}
+
+pub async fn drop_index_handler(
+    Path(field): Path<String>,
+    State(state): State<AppState>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    state.db.drop_index(&field).map_err(|e| {
+        error!("Failed to drop index: {:?}", e);
+        api_error_to_response(&e)
+    })?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
 /// Map `ApiError` into an HTTP `(StatusCode, String)` response.
 fn api_error_to_response(err: &ApiError) -> (StatusCode, String) {
     match err {
@@ -178,5 +229,6 @@ fn api_error_to_response(err: &ApiError) -> (StatusCode, String) {
                 (StatusCode::INTERNAL_SERVER_ERROR, source.to_string())
             }
         },
+        ApiError::IndexCreation { .. } => (StatusCode::CONFLICT, err.to_string()),
     }
 }

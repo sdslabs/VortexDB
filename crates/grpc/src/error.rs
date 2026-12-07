@@ -50,6 +50,9 @@ impl From<api::error::ApiError> for GrpcError {
             ApiError::Index { source } => GrpcError::Internal {
                 message: format!("index error: {:?}", source),
             },
+            ApiError::IndexCreation { field, message } => GrpcError::InvalidArgument {
+                message: format!("failed to create index for '{field}': {message}",),
+            },
             ApiError::PointNotFound { id } => GrpcError::NotFound {
                 message: format!("point not found: {}", id),
             },

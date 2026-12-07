@@ -10,6 +10,7 @@ use tempfile::tempdir;
 use std::sync::{Arc, RwLock};
 
 use index::flat::index::FlatIndex;
+use index::payload::{FieldType, PayloadIndexRegistry, PayloadSnapshot, SerializablePayloadIndex};
 use index::{IndexType, VectorIndex};
 use snapshot::Snapshot;
 use storage::{StorageEngine, StorageType, VectorPage, create_storage_engine};
@@ -32,6 +33,7 @@ fn generate_point_id() -> PointId {
 pub struct VectorDb {
     storage: Arc<dyn StorageEngine>,
     index: Arc<RwLock<dyn VectorIndex>>, // Using a RwLock instead of Mutex to improve concurrency
+    payload_indexes: RwLock<PayloadIndexRegistry>,
     dimension: usize,
 }
 
@@ -39,11 +41,13 @@ impl VectorDb {
     fn _new(
         storage: Arc<dyn StorageEngine>,
         index: Arc<RwLock<dyn VectorIndex>>,
+        payload_indexes: PayloadIndexRegistry,
         dimension: usize,
     ) -> Self {
         Self {
             storage,
             index,
+            payload_indexes: RwLock::new(payload_indexes),
             dimension,
         }
     }
@@ -58,9 +62,18 @@ impl VectorDb {
         }
         // Generate a new point id
         let point_id = generate_point_id();
+        let metadata = payload.metadata.clone();
+
         self.storage
             .insert_point(point_id, Some(vector.clone()), Some(payload))?;
 
+        {
+            let mut payload_indexes = self
+                .payload_indexes
+                .write()
+                .map_err(|_| ApiError::LockError)?;
+            payload_indexes.insert(point_id, &metadata);
+        }
         // Get write lock on the index
         let mut index = self.index.write().map_err(|_| ApiError::LockError)?;
         index.insert(IndexedVector {
@@ -88,8 +101,16 @@ impl VectorDb {
                 });
             }
 
+            let metadata = payload.as_ref().map(|p| p.metadata.clone());
             self.storage.insert_point(id, vector.clone(), payload)?;
 
+            if let Some(metadata) = metadata {
+                let mut payload_indexes = self
+                    .payload_indexes
+                    .write()
+                    .map_err(|_| ApiError::LockError)?;
+                payload_indexes.insert(id, &metadata);
+            }
             if let Some(v) = vector {
                 let indexed = IndexedVector { id, vector: v };
                 let mut index = self.index.write().map_err(|_| ApiError::LockError)?;
@@ -105,7 +126,17 @@ impl VectorDb {
     //TODO: Make this an atomic operation
     pub fn delete(&self, id: PointId) -> Result<bool> {
         // Remove from storage
+        let payload = self.storage.get_payload(id)?;
+
         self.storage.delete_point(id)?;
+
+        if let Some(payload) = payload {
+            let mut payload_indexes = self
+                .payload_indexes
+                .write()
+                .map_err(|_| ApiError::LockError)?;
+            payload_indexes.delete(id, &payload.metadata);
+        }
         // Remove from index
         let mut index = self.index.write().map_err(|_| ApiError::LockError)?;
         let point_found = index.delete(id)?;
@@ -205,6 +236,79 @@ impl VectorDb {
         Ok(inserted)
     }
 
+    // create index for payload
+    pub fn create_index(&self, field: &str, schema: FieldType) -> Result<()> {
+        let page_size: usize = 1000;
+        self.payload_indexes
+            .write()
+            .map_err(|_| ApiError::LockError)?
+            .create_index(field, schema)
+            .map_err(|e| ApiError::IndexCreation {
+                field: field.to_string(),
+                message: e.to_string(),
+            })?;
+        let mut offset = Uuid::nil();
+        while let Some((points, next_offset)) = self.storage.list_points(offset, page_size)? {
+            if points.is_empty() || next_offset == offset {
+                break;
+            }
+
+            {
+                let mut payload_indexes = self
+                    .payload_indexes
+                    .write()
+                    .map_err(|_| ApiError::LockError)?;
+                for point in points {
+                    if let Some(payload) = point.payload {
+                        payload_indexes.insert(point.id, &payload.metadata);
+                    }
+                }
+            }
+
+            offset = next_offset;
+        }
+
+        Ok(())
+    }
+
+    // remove payload index
+    pub fn drop_index(&self, field: &str) -> Result<bool> {
+        Ok(self
+            .payload_indexes
+            .write()
+            .map_err(|_| ApiError::LockError)?
+            .drop_index(field))
+    }
+
+    pub fn list_indexes(&self) -> Result<Vec<String>> {
+        Ok(self
+            .payload_indexes
+            .read()
+            .map_err(|_| ApiError::LockError)?
+            .fields()
+            .into_iter()
+            .map(String::from)
+            .collect())
+    }
+
+    pub fn index_schema(&self, field: &str) -> Result<Option<FieldType>> {
+        Ok(self
+            .payload_indexes
+            .read()
+            .map_err(|_| ApiError::LockError)?
+            .get(field)
+            .map(|index| index.schema()))
+    }
+
+    pub fn index_len(&self, field: &str) -> Result<Option<usize>> {
+        Ok(self
+            .payload_indexes
+            .read()
+            .map_err(|_| ApiError::LockError)?
+            .get(field)
+            .map(|index| index.total_nodes()))
+    }
+
     fn payload_matches(&self, id: PointId, filter: &Filter) -> Result<bool> {
         Ok(self
             .storage
@@ -245,12 +349,23 @@ impl SnapshottableDb for VectorDb {
             .map_err(|_| DbError::LockError)?
             .snapshot()?;
 
+        let payload_snapshot: PayloadSnapshot = self
+            .payload_indexes
+            .read()
+            .map_err(|_| DbError::LockError)?
+            .serialize_payload()?;
+
         let tempdir = tempdir().unwrap();
         let storage_checkpoint = self.storage.checkpoint_at(tempdir.path()).map_err(|e| {
             DbError::StorageCheckpointError(format!("Could not create storage checkpoint: {e}"))
         })?;
 
-        let snapshot = Snapshot::new(index_snapshot, storage_checkpoint, self.dimension)?;
+        let snapshot = Snapshot::new(
+            index_snapshot,
+            payload_snapshot,
+            storage_checkpoint,
+            self.dimension,
+        )?;
         let snapshot_path = snapshot.save(dir_path)?;
 
         Ok(snapshot_path)
@@ -285,9 +400,14 @@ impl DbRestoreConfig {
 
 pub fn restore_from_snapshot(config: &DbRestoreConfig) -> Result<VectorDb, DbError> {
     // restore the index from the snapshot
-    let (storage_engine, index, dimensions) =
+    let (storage_engine, index, payload_indexes, dimension) =
         Snapshot::load(&config.snapshot_path, &config.data_path)?;
-    Ok(VectorDb::_new(storage_engine, index, dimensions))
+    Ok(VectorDb::_new(
+        storage_engine,
+        index,
+        payload_indexes,
+        dimension,
+    ))
 }
 
 pub fn init_api(config: DbConfig) -> Result<VectorDb> {
@@ -308,8 +428,10 @@ pub fn init_api(config: DbConfig) -> Result<VectorDb> {
         ))),
     };
 
+    let payload_indexes = PayloadIndexRegistry::new();
+
     // Init the db
-    let db = VectorDb::_new(storage, index, config.dimension);
+    let db = VectorDb::_new(storage, index, payload_indexes, config.dimension);
 
     // populate the current index with vectors from the storage
     db.build_index()?;

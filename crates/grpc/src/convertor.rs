@@ -1,5 +1,6 @@
 use crate::service::{vectordb as pbuf, vectordb::filter::FilterType};
 use defs::{FieldCondition, Filter, FilterMode, FilterOp};
+use index::payload::FieldType as PayloadFieldType;
 use serde_json::{Map, Value as Json}; //imp thing to keep in mind, done to not get confused with the grpc Value
 use std::collections::HashMap;
 
@@ -119,3 +120,23 @@ pub fn json_map_to_proto(m: &Map<String, Json>) -> HashMap<String, pbuf::Value> 
         .map(|(k, v)| (k.clone(), json_to_value(v)))
         .collect()
 }
+
+pub fn field_type_from_proto(value: i32) -> Result<PayloadFieldType, String> {
+    match pbuf::FieldType::try_from(value) {
+        Ok(pbuf::FieldType::Keyword) => Ok(PayloadFieldType::Keyword),
+        Ok(pbuf::FieldType::Integer) => Ok(PayloadFieldType::Integer),
+        Ok(pbuf::FieldType::Float) => Ok(PayloadFieldType::Float),
+        Ok(pbuf::FieldType::Bool) => Ok(PayloadFieldType::Bool),
+        Err(_) => Err(format!("unknown field_type: {value}")),
+    }
+}
+
+// if nned to send in structured form
+// pub fn field_type_to_proto(value: PayloadFieldType) -> pbuf::FieldType {
+//     match value {
+//         PayloadFieldType::Keyword => pbuf::FieldType::Keyword,
+//         PayloadFieldType::Integer => pbuf::FieldType::Integer,
+//         PayloadFieldType::Float => pbuf::FieldType::Float,
+//         PayloadFieldType::Bool => pbuf::FieldType::Bool,
+//     }
+// }

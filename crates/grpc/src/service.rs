@@ -3,7 +3,10 @@ use std::sync::Arc;
 
 use crate::error::GrpcError;
 use crate::interceptors;
-use crate::service::vectordb::{ContentType, Uuid};
+use crate::service::vectordb::{
+    ContentType, CreateIndexRequest, DropIndexRequest, ListIndexesRequest, ListIndexesResponse,
+    Uuid,
+};
 use crate::utils::log_rpc;
 use crate::{constants::SIMILARITY_PROTOBUFF_MAP, utils::ServerEndpoint};
 use defs::SearchQueryInput;
@@ -290,7 +293,53 @@ impl VectorDb for VectorDBService {
 
         Ok(tonic::Response::new(SearchPointsBatchResponse { results }))
     }
+
+    async fn create_index(
+        &self,
+        request: Request<CreateIndexRequest>,
+    ) -> Result<Response<()>, Status> {
+        log_rpc("create_index", self.logging);
+        interceptors::require_write_role(&request)?;
+
+        let inner = request.into_inner();
+        let schema = crate::convertor::field_type_from_proto(inner.field_type)
+            .map_err(Status::invalid_argument)?;
+
+        self.vector_db
+            .create_index(&inner.field_name, schema)
+            .map_err(|e| Status::from(GrpcError::from(e)))?;
+
+        Ok(Response::new(()))
+    }
+
+    async fn drop_index(&self, request: Request<DropIndexRequest>) -> Result<Response<()>, Status> {
+        log_rpc("drop_index", self.logging);
+        interceptors::require_write_role(&request)?;
+
+        let inner = request.into_inner();
+
+        self.vector_db
+            .drop_index(&inner.field_name)
+            .map_err(|e| Status::from(GrpcError::from(e)))?;
+
+        Ok(Response::new(()))
+    }
+
+    async fn list_indexes(
+        &self,
+        _request: Request<ListIndexesRequest>,
+    ) -> Result<Response<ListIndexesResponse>, Status> {
+        log_rpc("list_indexes", self.logging);
+
+        let fields = self
+            .vector_db
+            .list_indexes()
+            .map_err(|e| Status::from(GrpcError::from(e)))?;
+
+        Ok(Response::new(ListIndexesResponse { fields }))
+    }
 }
+
 pub async fn run_server(
     vector_db_service: VectorDBService,
     endpoint: ServerEndpoint,

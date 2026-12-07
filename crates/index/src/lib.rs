@@ -8,6 +8,7 @@ use storage::StorageEngine;
 pub mod flat;
 pub mod hnsw;
 pub mod kd_tree;
+pub mod payload;
 
 pub trait VectorIndex: Send + Sync + SerializableIndex {
     fn insert(&mut self, vector: IndexedVector) -> Result<()>;

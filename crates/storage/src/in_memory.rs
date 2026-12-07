@@ -1,7 +1,7 @@
 use crate::StorageType;
 use crate::error::StorageError;
 use crate::serialization::StoredPoint;
-use crate::{StorageEngine, VectorPage, checkpoint::StorageCheckpoint};
+use crate::{PointPage, StorageEngine, VectorPage, checkpoint::StorageCheckpoint};
 use bincode::{deserialize_from, serialize_into};
 use defs::{DenseVector, Payload, Point, PointId};
 use std::collections::BTreeMap;
@@ -111,6 +111,30 @@ impl StorageEngine for MemoryStorage {
             }
         }
 
+        Ok(Some((result, last_id)))
+    }
+
+    fn list_points(
+        &self,
+        offset: PointId,
+        limit: usize,
+    ) -> Result<Option<PointPage>, StorageError> {
+        if limit < 1 {
+            return Ok(None);
+        }
+        let points = self
+            .points
+            .read()
+            .map_err(|_| StorageError::InMemoryLock {})?;
+        let mut result = Vec::with_capacity(limit);
+        let mut last_id = offset;
+        for (id, point) in points.range((Excluded(offset), Unbounded)) {
+            last_id = *id;
+            result.push(point.clone());
+            if result.len() == limit {
+                break;
+            }
+        }
         Ok(Some((result, last_id)))
     }
 

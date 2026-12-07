@@ -22,7 +22,11 @@ service VectorDB {
   rpc SearchPoints(SearchRequest) returns (SearchResponse) {}
 
   rpc InsertVectorsBatch(InsertVectorsBatchRequest) returns (InsertVectorsBatchResponse) {}
-rpc SearchPointsBatch(SearchPointsBatchRequest) returns (SearchPointsBatchResponse) {}
+  rpc SearchPointsBatch(SearchPointsBatchRequest) returns (SearchPointsBatchResponse) {}
+
+  rpc CreateIndex(CreateIndexRequest) returns (google.protobuf.Empty) {}
+  rpc ListIndexes(ListIndexesRequest) returns (ListIndexesResponse) {}
+  rpc DropIndex(DropIndexRequest) returns (google.protobuf.Empty) {}
 }
 
 
@@ -55,6 +59,33 @@ message Point {
   PointID id = 1;
   Payload payload = 2;
   DenseVector vector = 3;
+}
+
+enum FieldType {
+  Keyword = 0;
+  Integer = 1;
+  Float = 2;
+  Bool = 3;
+}
+message CreateIndexRequest {
+  string field_name = 1;
+  FieldType field_type = 2;
+}
+// A possible response for list indexes if needed
+// message IndexInfo {
+//   string field_name = 1;
+//   FieldType field_type = 2;
+//   uint64 total_nodes = 3;
+// }
+
+message ListIndexesRequest {}
+
+message ListIndexesResponse {
+  repeated string fields = 1;
+}
+
+message DropIndexRequest {
+  string field_name = 1;
 }
 
 message Filter {

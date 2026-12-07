@@ -18,6 +18,9 @@ pub enum ApiError {
     #[snafu(display("Index error: {source}"))]
     Index { source: index::error::IndexError },
 
+    #[snafu(display("Failed to create index for field '{field}' : {message}"))]
+    IndexCreation { field: String, message: String },
+
     #[snafu(display("Point {id} not found"))]
     PointNotFound { id: PointId },
 

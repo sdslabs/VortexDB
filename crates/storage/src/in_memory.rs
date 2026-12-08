@@ -1,7 +1,9 @@
-use crate::StorageType;
 use crate::error::StorageError;
 use crate::serialization::StoredPoint;
-use crate::{PointPage, StorageEngine, VectorPage, checkpoint::StorageCheckpoint};
+use crate::{
+    IndexCatalogEntry, PointPage, StorageEngine, VectorPage, checkpoint::StorageCheckpoint,
+};
+use crate::{IndexCatalogEntry, StorageType};
 use bincode::{deserialize_from, serialize_into};
 use defs::{DenseVector, Payload, Point, PointId};
 use std::collections::BTreeMap;
@@ -19,12 +21,14 @@ use constants::{
 
 pub struct MemoryStorage {
     points: RwLock<BTreeMap<PointId, Point>>,
+    catalog: RwLock<Vec<IndexCatalogEntry>>,
 }
 
 impl MemoryStorage {
     pub fn new() -> Self {
         MemoryStorage {
             points: RwLock::new(BTreeMap::new()),
+            catalog: RwLock::new(Vec::new()),
         }
     }
 }
@@ -138,6 +142,23 @@ impl StorageEngine for MemoryStorage {
         Ok(Some((result, last_id)))
     }
 
+    fn load_index_catalog(&self) -> Result<Vec<IndexCatalogEntry>, StorageError> {
+        Ok(self
+            .catalog
+            .read()
+            .map_err(|_| StorageError::InMemoryLock {})?
+            .clone())
+    }
+
+    fn save_index_catalog(&self, entries: &[IndexCatalogEntry]) -> Result<(), StorageError> {
+        let mut catalog = self
+            .catalog
+            .write()
+            .map_err(|_| StorageError::InMemoryLock {})?;
+        *catalog = entries.to_vec();
+        Ok(())
+    }
+
     fn checkpoint_at(&self, path: &Path) -> Result<StorageCheckpoint, StorageError> {
         let checkpoint_filename = format!(
             "{}-{}.{}",
@@ -152,18 +173,34 @@ impl StorageEngine for MemoryStorage {
                 source,
             }
         })?;
-        let point_snapshot: Vec<Point> = {
+        let (point_snapshot, catalog_snapshot) = {
             let points = self
                 .points
                 .read()
                 .map_err(|_| StorageError::InMemoryLock {})?;
-            points.values().cloned().collect()
+            let catalog = self
+                .catalog
+                .read()
+                .map_err(|_| StorageError::InMemoryLock {})?;
+            (
+                points.values().cloned().collect::<Vec<Point>>(),
+                catalog.clone(),
+            )
         };
+
+        let catalog_bytes = bincode::serialize(&catalog_snapshot).map_err(|source| {
+            StorageError::Serialization {
+                id: PointId::nil(),
+                source,
+            }
+        })?;
 
         let mut writer = BufWriter::new(file);
         writer
             .write_all(INMEMORY_CHECKPOINT_MAGIC)
             .and_then(|_| writer.write_all(&INMEMORY_CHECKPOINT_VERSION.to_le_bytes()))
+            .and_then(|_| writer.write_all(&(catalog_bytes.len() as u64).to_le_bytes()))
+            .and_then(|_| writer.write_all(&catalog_bytes))
             .and_then(|_| writer.write_all(&(point_snapshot.len() as u64).to_le_bytes()))
             .map_err(|source| StorageError::InMemoryCheckpointIo {
                 msg: "Couldn't write in-memory checkpoint header".to_string(),
@@ -250,6 +287,28 @@ impl StorageEngine for MemoryStorage {
             });
         }
 
+        let mut len_bytes = [0u8; size_of::<u64>()];
+        reader
+            .read_exact(&mut len_bytes)
+            .map_err(|source| StorageError::InMemoryCheckpointIo {
+                msg: "Couldn't read index catalog length".to_string(),
+                source,
+            })?;
+        let catalog_len = u64::from_le_bytes(len_bytes) as usize;
+
+        let mut catalog_bytes = vec![0u8; catalog_len];
+        reader.read_exact(&mut catalog_bytes).map_err(|source| {
+            StorageError::InMemoryCheckpointIo {
+                msg: "Couldn't read index catalog".to_string(),
+                source,
+            }
+        })?;
+        let restored_catalog: Vec<IndexCatalogEntry> = bincode::deserialize(&catalog_bytes)
+            .map_err(|source| StorageError::Deserialization {
+                id: PointId::nil(),
+                source,
+            })?;
+
         let mut count_bytes = [0u8; size_of::<u64>()];
         reader.read_exact(&mut count_bytes).map_err(|source| {
             StorageError::InMemoryCheckpointIo {
@@ -274,6 +333,12 @@ impl StorageEngine for MemoryStorage {
             .write()
             .map_err(|_| StorageError::InMemoryLock {})?;
         *points = restored_points;
+        let mut catalog = self
+            .catalog
+            .write()
+            .map_err(|_| StorageError::InMemoryLock {})?;
+        *catalog = restored_catalog;
+
         Ok(())
     }
 }

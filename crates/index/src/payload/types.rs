@@ -83,6 +83,7 @@ pub enum IndexKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PayloadIndexError {
     AlreadyExists(String),
+    NotFound(String),
     UnknownFieldType(String),
 }
 
@@ -91,6 +92,7 @@ impl std::fmt::Display for PayloadIndexError {
         match self {
             Self::AlreadyExists(field) => write!(f, "index for field '{field}' already exists"),
             Self::UnknownFieldType(ty) => write!(f, "unknown field type '{ty}'"),
+            Self::NotFound(field) => write!(f, "no index for field '{field}'"),
         }
     }
 }

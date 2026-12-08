@@ -112,8 +112,11 @@ impl PayloadIndexRegistry {
         Ok(())
     }
 
-    pub fn drop_index(&mut self, field: &str) -> bool {
-        self.indexes.remove(field).is_some()
+    pub fn drop_index(&mut self, field: &str) -> Result<(), PayloadIndexError> {
+        if self.indexes.remove(field).is_none() {
+            return Err(PayloadIndexError::NotFound(field.to_string()));
+        }
+        Ok(())
     }
 
     pub fn has_index(&self, field: &str) -> bool {

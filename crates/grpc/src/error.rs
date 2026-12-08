@@ -56,6 +56,9 @@ impl From<api::error::ApiError> for GrpcError {
             ApiError::PointNotFound { id } => GrpcError::NotFound {
                 message: format!("point not found: {}", id),
             },
+            ApiError::IndexDrop { field, message } => GrpcError::NotFound {
+                message: format!("failed to drop index '{field}': {message}"),
+            },
             ApiError::InvalidSearchLimit { limit } => GrpcError::InvalidArgument {
                 message: format!("invalid search limit: {}", limit),
             },

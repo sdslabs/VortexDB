@@ -191,6 +191,7 @@ fn api_error_to_response(err: &ApiError) -> (StatusCode, String) {
         ApiError::InitializationFailed { .. } => {
             (StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
         }
+        ApiError::IndexDrop { .. } => (StatusCode::NOT_FOUND, err.to_string()),
         ApiError::Storage { source } => match source {
             // storage errors are internal IO/serialization issues
             StorageError::RocksDbOpen { .. }

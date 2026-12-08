@@ -5,8 +5,9 @@ use crate::error::{
     self, RocksDbCheckpointIoSnafu, RocksDbCheckpointMsgSnafu, RocksDbCheckpointSnafu,
     RocksDbFlushSnafu, RocksDbInitializationSnafu, StorageError,
 };
+use crate::rocks_db::constants::CATALOG_KEY;
 use crate::serialization::StoredPoint;
-use crate::{PointPage, StorageEngine, StorageType, VectorPage};
+use crate::{IndexCatalogEntry, PointPage, StorageEngine, StorageType, VectorPage};
 use bincode::{deserialize, serialize};
 use defs::{DenseVector, Payload, Point, PointId};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
@@ -183,7 +184,10 @@ impl StorageEngine for RocksDbStorage {
         let mut last_id = offset;
 
         for item in iter {
-            let (_, v) = item.context(error::RocksDbIterationSnafu)?;
+            let (key, v) = item.context(error::RocksDbIterationSnafu)?;
+            if key.starts_with(b"__") {
+                continue;
+            }
             let stored: StoredPoint =
                 deserialize(&v).context(error::DeserializationSnafu { id: offset })?;
 
@@ -227,7 +231,10 @@ impl StorageEngine for RocksDbStorage {
         let mut last_id = offset;
 
         for item in iter {
-            let (_, v) = item.context(error::RocksDbIterationSnafu)?;
+            let (key, v) = item.context(error::RocksDbIterationSnafu)?;
+            if key.starts_with(b"__") {
+                continue;
+            }
             let stored: StoredPoint =
                 deserialize(&v).context(error::DeserializationSnafu { id: offset })?;
             let point = stored.into_point()?;
@@ -364,6 +371,37 @@ impl StorageEngine for RocksDbStorage {
         // reinitialize db
         self.db = Some(Self::initialize_db(&self.path)?);
 
+        Ok(())
+    }
+
+    fn load_index_catalog(&self) -> Result<Vec<IndexCatalogEntry>, StorageError> {
+        let db = self
+            .db
+            .as_ref()
+            .context(StorageError::RocksDbInitialization {})?;
+        let Some(bytes) = db
+            .get(CATALOG_KEY)
+            .context(error::RocksDbReadSnafu { id: PointId::nil() })?
+        else {
+            return Ok(Vec::new());
+        };
+        bincoe::deserialize(&bytes).map_err(|e| StorageError::Deserialization {
+            id: PointId::nil(),
+            source: e,
+        })
+    }
+
+    fn save_index_catalog(&self, entries: &[IndexCatalogEntry]) -> Result<(), StorageError> {
+        let db = self
+            .db
+            .as_ref()
+            .context(StorageError::RocksDbInitialization {})?;
+        let bytes = bincode::serialize(entries).map_err(|e| StorageError::Serialization {
+            id: PointId::nil(),
+            source: e,
+        })?;
+        db.put(CATALOG_KEY, bytes)
+            .context(error::RocksDbWriteSnafu { id: PointId::nil() })?;
         Ok(())
     }
 }

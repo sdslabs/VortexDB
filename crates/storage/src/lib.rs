@@ -31,12 +31,27 @@ pub trait StorageEngine: Send + Sync {
 
     fn checkpoint_at(&self, path: &Path) -> Result<checkpoint::StorageCheckpoint>;
     fn restore_checkpoint(&mut self, checkpoint: &checkpoint::StorageCheckpoint) -> Result<()>;
+    fn load_index_catalog(&self) -> Result<Vec<IndexCatalogEntry>>;
+    fn save_index_catalog(&self, entries: &[IndexCatalogEntry]) -> Result<()>;
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
 pub enum StorageType {
     InMemory,
     RocksDb,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IndexState {
+    Building,
+    Ready,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IndexCatalogEntry {
+    pub field: String,
+    pub schema: String,
+    pub state: IndexState,
 }
 
 pub fn create_storage_engine(

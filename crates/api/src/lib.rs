@@ -13,7 +13,9 @@ use index::flat::index::FlatIndex;
 use index::payload::{FieldType, PayloadIndexRegistry, PayloadSnapshot, SerializablePayloadIndex};
 use index::{IndexType, VectorIndex};
 use snapshot::Snapshot;
-use storage::{StorageEngine, StorageType, VectorPage, create_storage_engine};
+use storage::{
+    IndexCatalogEntry, IndexState, StorageEngine, StorageType, VectorPage, create_storage_engine,
+};
 
 use uuid::Uuid;
 
@@ -238,7 +240,27 @@ impl VectorDb {
 
     // create index for payload
     pub fn create_index(&self, field: &str, schema: FieldType) -> Result<()> {
-        let page_size: usize = 1000;
+        if self
+            .payload_indexes
+            .read()
+            .map_err(|_| ApiError::LockError)?
+            .has_index(field)
+        {
+            return Err(ApiError::IndexCreation {
+                field: field.to_string(),
+                message: "index already exists".to_string(),
+            });
+        }
+
+        let mut catalog = self.storage.load_index_catalog()?;
+        catalog.push(IndexCatalogEntry {
+            field: field.to_string(),
+            schema: schema.as_str().to_string(),
+            state: IndexState::Building,
+        });
+
+        self.storage.save_index_catalog(&catalog)?;
+
         self.payload_indexes
             .write()
             .map_err(|_| ApiError::LockError)?
@@ -247,12 +269,26 @@ impl VectorDb {
                 field: field.to_string(),
                 message: e.to_string(),
             })?;
+
+        self.backfill_all_indexes()?;
+
+        let mut catalog = self.storage.load_index_catalog()?;
+        if let Some(entry) = catalog.iter_mut().find(|entry| entry.field == field) {
+            entry.state = IndexState::Ready;
+        }
+        self.storage.save_index_catalog(&catalog)?;
+
+        Ok(())
+    }
+
+    fn backfill_all_indexes(&self) -> Result<()> {
+        const PAGE_SIZE: usize = 1000;
+
         let mut offset = Uuid::nil();
-        while let Some((points, next_offset)) = self.storage.list_points(offset, page_size)? {
+        while let Some((points, next_offset)) = self.storage.list_points(offset, PAGE_SIZE)? {
             if points.is_empty() || next_offset == offset {
                 break;
             }
-
             {
                 let mut payload_indexes = self
                     .payload_indexes
@@ -267,17 +303,59 @@ impl VectorDb {
 
             offset = next_offset;
         }
-
         Ok(())
     }
 
     // remove payload index
-    pub fn drop_index(&self, field: &str) -> Result<bool> {
-        Ok(self
-            .payload_indexes
+    pub fn drop_index(&self, field: &str) -> Result<()> {
+        let mut catalog = self.storage.load_index_catalog()?;
+        catalog.retain(|entry| entry.field != field);
+        self.storage.save_index_catalog(&catalog)?;
+
+        self.payload_indexes
             .write()
             .map_err(|_| ApiError::LockError)?
-            .drop_index(field))
+            .drop_index(field)
+            .map_err(|e| ApiError::IndexDrop {
+                field: field.to_string(),
+                message: e.to_string(),
+            })?;
+
+        Ok(())
+    }
+
+    fn replay_index_catalog(&self) -> Result<()> {
+        let catalog = self.storage.load_index_catalog()?;
+        if catalog.is_empty() {
+            return Ok(());
+        }
+
+        for entry in &catalog {
+            self.payload_indexes
+                .write()
+                .map_err(|_| ApiError::LockError)?
+                .create_index(&entry.field, schema)
+                .map_err(|e| ApiError::IndexCreation {
+                    field: entry.field.clone(),
+                    message: e.to_string(),
+                })?;
+        }
+
+        self.backfill_all_indexes()?;
+
+        let mut catalog = self.storage.load_index_catalog()?;
+        let mut changed = false;
+        for entry in catalog.iter_mut() {
+            if entry.state != IndexState::Ready {
+                entry.state = IndexState::Ready;
+                changed = true;
+            }
+        }
+        if changed {
+            self.storage.save_index_catalog(&catalog)?;
+        }
+
+        Ok(())
     }
 
     pub fn list_indexes(&self) -> Result<Vec<String>> {
@@ -435,6 +513,9 @@ pub fn init_api(config: DbConfig) -> Result<VectorDb> {
 
     // populate the current index with vectors from the storage
     db.build_index()?;
+
+    // rebuild payload indexes from the persisted catalog
+    db.replay_index_catalog()?;
 
     Ok(db)
 }

@@ -37,7 +37,7 @@ pub fn create_router(db: Arc<VectorDb>, keys: Arc<defs::ApiKeyStore>) -> Router 
         .route("/points/{id}", delete(delete_point_handler))
         .route("/points/batch", post(batch_insert_handler))
         .route("/index", post(create_index_handler))
-        .route("/index/(field}", delete(drop_index_handler))
+        .route("/index/{field}", delete(drop_index_handler))
         .route_layer(middleware::from_fn_with_state(
             app_state.clone(),
             auth::require_write_key,

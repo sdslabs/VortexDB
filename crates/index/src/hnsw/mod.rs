@@ -3,6 +3,7 @@
 
 pub mod constants;
 pub mod index;
+mod kernel;
 pub mod search;
 pub mod serialize;
 pub mod types;

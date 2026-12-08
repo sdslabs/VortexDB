@@ -331,6 +331,10 @@ impl VectorDb {
         }
 
         for entry in &catalog {
+            let Some(schema) = FieldType::parse(&entry.schema) else {
+                continue;
+            };
+
             self.payload_indexes
                 .write()
                 .map_err(|_| ApiError::LockError)?

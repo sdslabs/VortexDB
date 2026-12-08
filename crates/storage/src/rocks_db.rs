@@ -378,14 +378,14 @@ impl StorageEngine for RocksDbStorage {
         let db = self
             .db
             .as_ref()
-            .context(StorageError::RocksDbInitialization {})?;
+            .ok_or(StorageError::RocksDbInitialization {})?;
         let Some(bytes) = db
             .get(CATALOG_KEY)
             .context(error::RocksDbReadSnafu { id: PointId::nil() })?
         else {
             return Ok(Vec::new());
         };
-        bincoe::deserialize(&bytes).map_err(|e| StorageError::Deserialization {
+        bincode::deserialize(&bytes).map_err(|e| StorageError::Deserialization {
             id: PointId::nil(),
             source: e,
         })
@@ -395,7 +395,7 @@ impl StorageEngine for RocksDbStorage {
         let db = self
             .db
             .as_ref()
-            .context(StorageError::RocksDbInitialization {})?;
+            .ok_or(StorageError::RocksDbInitialization {})?;
         let bytes = bincode::serialize(entries).map_err(|e| StorageError::Serialization {
             id: PointId::nil(),
             source: e,

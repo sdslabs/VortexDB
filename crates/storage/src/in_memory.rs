@@ -1,9 +1,9 @@
 use crate::error::StorageError;
 use crate::serialization::StoredPoint;
 use crate::{
-    IndexCatalogEntry, PointPage, StorageEngine, VectorPage, checkpoint::StorageCheckpoint,
+    IndexCatalogEntry, PointPage, StorageEngine, StorageType, VectorPage,
+    checkpoint::StorageCheckpoint,
 };
-use crate::{IndexCatalogEntry, StorageType};
 use bincode::{deserialize_from, serialize_into};
 use defs::{DenseVector, Payload, Point, PointId};
 use std::collections::BTreeMap;

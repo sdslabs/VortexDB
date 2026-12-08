@@ -346,10 +346,7 @@ impl HnswIndex {
         debug_assert_eq!(a.len(), b.len());
         match self.similarity {
             Similarity::Euclidean => kernel::l2_squared(a, b),
-            Similarity::Cosine => {
-                let dot = a.iter().zip(b.iter()).map(|(&x, &y)| x * y).sum::<f32>();
-                1.0 - dot
-            }
+            Similarity::Cosine => 1.0 - kernel::dot(a, b),
             Similarity::Manhattan | Similarity::Hamming => distance(a, b, self.similarity),
         }
     }

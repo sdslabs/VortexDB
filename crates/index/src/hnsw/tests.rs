@@ -247,3 +247,39 @@ fn test_stats_and_deleted_ratio() {
     let sum_hist: usize = stats.level_histogram.values().sum();
     assert_eq!(sum_hist, stats.alive);
 }
+
+fn test_vectors(dim: usize) -> (Vec<f32>, Vec<f32>) {
+    let a = (0..dim).map(|i| (i % 7) as f32 / 7.0).collect();
+    let b = (0..dim).map(|i| (i % 5) as f32 / 5.0).collect();
+    (a, b)
+}
+
+#[test]
+fn test_l2_squared_matches_simple_loop() {
+    for dim in [1, 15, 16, 17, 128, 784] {
+        let (a, b) = test_vectors(dim);
+
+        let mut expected = 0.0f32;
+        for (x, y) in a.iter().zip(&b) {
+            expected += (x - y) * (x - y);
+        }
+
+        let got = kernel::l2_squared(&a, &b);
+        assert!((got - expected).abs() <= expected * 1e-5, "dim {dim}");
+    }
+}
+
+#[test]
+fn test_dot_matches_simple_loop() {
+    for dim in [1, 15, 16, 17, 128, 784] {
+        let (a, b) = test_vectors(dim);
+
+        let mut expected = 0.0f32;
+        for (x, y) in a.iter().zip(&b) {
+            expected += x * y;
+        }
+
+        let got = kernel::dot(&a, &b);
+        assert!((got - expected).abs() <= expected * 1e-5, "dim {dim}");
+    }
+}

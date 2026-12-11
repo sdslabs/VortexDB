@@ -78,6 +78,7 @@ pub enum FilterMode {
     #[default]
     NoFilter,
     Post,
+    Pre,
     Inline,
 }
 
@@ -262,6 +263,26 @@ fn value_eq(a: &serde_json::Value, b: &serde_json::Value) -> bool {
     }
 }
 
+fn value_eq_arr(stored: &serde_json::Value, wanted: &serde_json::Value) -> bool {
+    match stored {
+        serde_json::Value::Array(items) => items.iter().any(|item| value_eq(item, wanted)),
+        _ => value_eq(stored, wanted),
+    }
+}
+
+fn ordered_cmp_arr(stored: &serde_json::Value, wanted: &serde_json::Value, op: &FilterOp) -> bool {
+    let check = |a: &serde_json::Value| match ordered_cmp(a, wanted) {
+        Some(Ordering::Less) => matches!(op, FilterOp::Lt | FilterOp::Leq),
+        Some(Ordering::Equal) => matches!(op, FilterOp::Leq | FilterOp::Gteq),
+        Some(Ordering::Greater) => matches!(op, FilterOp::Gt | FilterOp::Gteq),
+        None => false,
+    };
+    match stored {
+        serde_json::Value::Array(items) => items.iter().any(check),
+        _ => check(stored),
+    }
+}
+
 fn ordered_cmp(a: &serde_json::Value, b: &serde_json::Value) -> Option<Ordering> {
     match (a, b) {
         (serde_json::Value::Number(x), serde_json::Value::Number(y)) => {
@@ -275,16 +296,11 @@ fn ordered_cmp(a: &serde_json::Value, b: &serde_json::Value) -> Option<Ordering>
 
 fn compare_op(op: &FilterOp, a: &serde_json::Value, b: &serde_json::Value) -> bool {
     match op {
-        FilterOp::Eq => value_eq(a, b),
-        FilterOp::Neq => !value_eq(a, b),
-        FilterOp::Lt | FilterOp::Leq | FilterOp::Gt | FilterOp::Gteq => match ordered_cmp(a, b) {
-            Some(Ordering::Less) => matches!(op, FilterOp::Lt | FilterOp::Leq),
-            Some(Ordering::Equal) => matches!(op, FilterOp::Leq | FilterOp::Gteq),
-            Some(Ordering::Greater) => matches!(op, FilterOp::Gt | FilterOp::Gteq),
-            None => false,
-        },
+        FilterOp::Eq => value_eq_arr(a, b),
+        FilterOp::Neq => !value_eq_arr(a, b),
+        FilterOp::Lt | FilterOp::Leq | FilterOp::Gt | FilterOp::Gteq => ordered_cmp_arr(a, b, op),
         FilterOp::In => {
-            matches!(b, serde_json::Value::Array(xs) if xs.iter().any(|i| value_eq(i, a)))
+            matches!(b, serde_json::Value::Array(xs) if xs.iter().any(|i| value_eq_arr(a, i)))
         }
         FilterOp::Exists | FilterOp::NotExists => true,
     }

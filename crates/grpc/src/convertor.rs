@@ -44,6 +44,7 @@ pub fn filter_mode_from_proto(mode: i32) -> Result<FilterMode, String> {
         Ok(pbuf::FilterMode::NoFilter) => Ok(FilterMode::NoFilter),
         Ok(pbuf::FilterMode::Post) => Ok(FilterMode::Post),
         Ok(pbuf::FilterMode::Inline) => Ok(FilterMode::Inline),
+        Ok(pbuf::FilterMode::Pre) => Ok(FilterMode::Pre),
         Err(_) => Err(format!("unknown filter_mode: {mode}")),
     }
 }

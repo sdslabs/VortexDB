@@ -1,4 +1,4 @@
-use crate::{IndexError, VectorIndex, distance};
+use crate::{IndexError, VectorIndex, distance, payload::CandidateSet};
 use defs::{DenseVector, DistanceOrderedVector, IndexedVector, PointId, Similarity};
 
 pub struct FlatIndex {
@@ -41,10 +41,12 @@ impl VectorIndex for FlatIndex {
         query_vector: DenseVector,
         similarity: Similarity,
         k: usize,
+        mask: Option<&CandidateSet>,
     ) -> Result<Vec<(PointId, f32)>, IndexError> {
         let scores = self
             .index
             .iter()
+            .filter(|point| mask.is_none_or(|m| m.allows(point.id)))
             .map(|point| DistanceOrderedVector {
                 distance: distance(&point.vector, &query_vector, similarity),
                 query_vector: &query_vector,

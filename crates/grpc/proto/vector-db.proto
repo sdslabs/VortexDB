@@ -122,6 +122,7 @@ enum FilterMode {
   NoFilter = 0;
   Post = 1;
   Inline = 2;
+  Pre = 3;
 }
 
 message PointID {

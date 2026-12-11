@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use defs::{DenseVector, Dimension, IndexedVector, PointId, Similarity};
 
 use crate::VectorIndex;
+use crate::payload::CandidateSet;
 use crate::{IndexError, Result, distance};
 
 use super::types::{HnswStats, LevelGenerator, Node, PointIndexation};
@@ -158,7 +159,8 @@ impl VectorIndex for HnswIndex {
         }
 
         for level in (0..=min(l as usize, current_max_level)).rev() {
-            let w = self.search_layer_for_insert(ep, level, &query_vec, self.ef_construction)?;
+            let w =
+                self.search_layer_for_insert(ep, level, &query_vec, self.ef_construction, None)?;
 
             let m_level = if level == 0 {
                 self.index.max_connections_0
@@ -207,8 +209,9 @@ impl VectorIndex for HnswIndex {
         query: DenseVector,
         similarity: Similarity,
         k: usize,
+        mask: Option<&CandidateSet>,
     ) -> Result<Vec<(PointId, f32)>> {
-        self.search_with_ef(query, similarity, k, None)
+        self.search_with_ef(query, similarity, k, None, mask)
     }
 
     fn search_with_ef(
@@ -217,6 +220,7 @@ impl VectorIndex for HnswIndex {
         similarity: Similarity,
         k: usize,
         ef: Option<usize>,
+        mask: Option<&CandidateSet>,
     ) -> Result<Vec<(PointId, f32)>> {
         if similarity != self.similarity {
             return Err(IndexError::UnsupportedSimilarity {
@@ -255,7 +259,7 @@ impl VectorIndex for HnswIndex {
             }
         }
         let ef0 = max(ef.unwrap_or(self.ef), k);
-        let mut w = self.search_layer_for_insert(ep, 0, &query, ef0)?;
+        let mut w = self.search_layer_for_insert(ep, 0, &query, ef0, mask)?;
         w.truncate(k);
         if matches!(self.similarity, Similarity::Euclidean) {
             w.iter_mut().for_each(|(_, d)| *d = d.sqrt());

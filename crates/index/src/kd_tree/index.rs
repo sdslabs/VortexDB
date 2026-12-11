@@ -1,5 +1,6 @@
 // use super::helpers::{collect_active_vectors, is_unbalanced, should_rebuild_global};
 use super::types::{KDTreeNode, Neighbor};
+use crate::payload::CandidateSet;
 use crate::{IndexError, Result, VectorIndex, distance};
 use defs::{DenseVector, IndexedVector, OrdF32, PointId, Similarity};
 use std::{
@@ -362,6 +363,7 @@ impl KDTree {
         query_vector: DenseVector,
         k: usize,
         dist_type: Similarity,
+        mask: Option<&CandidateSet>,
     ) -> Vec<(PointId, f32)> {
         //Searches for top k closest vectors according to specified metric
 
@@ -377,6 +379,7 @@ impl KDTree {
             k,
             &mut best_neighbours,
             dist_type,
+            mask,
         );
 
         best_neighbours
@@ -393,6 +396,7 @@ impl KDTree {
         k: usize,
         heap: &mut BinaryHeap<Neighbor>,
         dist_type: Similarity,
+        mask: Option<&CandidateSet>,
     ) {
         // Base case is that we hit a leaf node don't do anything
         if let Some(node) = node_opt {
@@ -405,9 +409,10 @@ impl KDTree {
             };
 
             // Recurse on near side first
-            self.search_recursive(near_side, query_vector, k, heap, dist_type);
+            self.search_recursive(near_side, query_vector, k, heap, dist_type, mask);
 
-            if !node.is_deleted {
+            let allowed = mask.is_none_or(|m| m.allows(node.indexed_vector.id));
+            if !node.is_deleted && allowed {
                 // TODO: Possible overhead, here heap stores sqrt euclidean distance, we can eliminate that by storing squared distances in case of euclidean
                 let distance = distance(query_vector, &node.indexed_vector.vector, dist_type);
                 if heap.len() < k {
@@ -436,7 +441,7 @@ impl KDTree {
             };
 
             if should_search_far {
-                self.search_recursive(far_side, query_vector, k, heap, dist_type);
+                self.search_recursive(far_side, query_vector, k, heap, dist_type, mask);
             }
         }
     }
@@ -457,6 +462,7 @@ impl VectorIndex for KDTree {
         query_vector: DenseVector,
         similarity: Similarity,
         k: usize,
+        mask: Option<&CandidateSet>,
     ) -> Result<Vec<(PointId, f32)>> {
         if matches!(similarity, Similarity::Cosine | Similarity::Hamming) {
             return Err(IndexError::UnsupportedSimilarity {
@@ -464,6 +470,6 @@ impl VectorIndex for KDTree {
             });
         }
 
-        Ok(self.search_top_k(query_vector, k, similarity))
+        Ok(self.search_top_k(query_vector, k, similarity, mask))
     }
 }

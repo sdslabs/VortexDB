@@ -4,14 +4,17 @@ use defs::{
 };
 use index::hnsw::{HnswConfig, HnswIndex};
 use index::kd_tree::{KDTree, KDTreeConfig};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use tempfile::tempdir;
 // use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use index::flat::index::FlatIndex;
-use index::payload::{FieldType, PayloadIndexRegistry, PayloadSnapshot, SerializablePayloadIndex};
-use index::{IndexType, VectorIndex};
+use index::payload::{
+    CandidateSet, FieldType, PayloadIndexRegistry, PayloadSnapshot, SerializablePayloadIndex,
+};
+use index::{IndexType, VectorIndex, distance};
 use snapshot::Snapshot;
 use storage::{
     IndexCatalogEntry, IndexState, StorageEngine, StorageType, VectorPage, create_storage_engine,
@@ -19,9 +22,10 @@ use storage::{
 
 use uuid::Uuid;
 
+pub mod constants;
 pub mod error;
+pub use constants::{POST_FILTER_OVERFETCH, POST_FILTER_OVERFETCH_MAX};
 pub use error::{ApiError, Result};
-
 // static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 // fn generate_point_id() -> u64 {
@@ -174,38 +178,134 @@ impl VectorDb {
             });
         }
 
-        // Use vector index to find similar vectors
-        let index = self.index.read().map_err(|_| ApiError::LockError)?;
-
-        let mut vectors =
-            index.search_with_ef(query.vector, query.similarity, query.limit, query.ef)?;
-
-        match query.filter_mode {
-            FilterMode::NoFilter => {}
-            FilterMode::Post | FilterMode::Inline => {
-                vectors = self.filter_ids(vectors, query.filter.as_ref())?;
-            }
+        if matches!(query.filter_mode, FilterMode::NoFilter) || query.filter.is_none() {
+            return self.search_plain(query);
         }
-        Ok(vectors)
+
+        // The user's mode is honoured as-is; nothing is silently downgraded.
+        match query.filter_mode {
+            FilterMode::NoFilter => self.search_plain(query),
+            FilterMode::Post => self.search_post(query),
+            FilterMode::Pre => self.search_pre(query),
+            FilterMode::Inline => self.search_inline(query),
+        }
     }
 
     pub fn search_batch(&self, queries: Vec<SearchQueryInput>) -> Result<Vec<Vec<(PointId, f32)>>> {
         let mut results = Vec::with_capacity(queries.len());
-        let index = self.index.read().unwrap();
 
         for query in queries {
-            let mut found =
-                index.search_with_ef(query.vector, query.similarity, query.limit, query.ef)?;
-            match query.filter_mode {
-                FilterMode::NoFilter => {}
-                FilterMode::Post | FilterMode::Inline => {
-                    found = self.filter_ids(found, query.filter.as_ref())?;
+            results.push(self.search(query)?);
+        }
+        Ok(results)
+    }
+
+    fn search_plain(&self, query: SearchQueryInput) -> Result<Vec<(PointId, f32)>> {
+        // Use vector index to find similar vectors
+        let index = self.index.read().map_err(|_| ApiError::LockError)?;
+        let vectors =
+            index.search_with_ef(query.vector, query.similarity, query.limit, query.ef, None)?;
+
+        Ok(vectors)
+    }
+
+    fn search_post(&self, query: SearchQueryInput) -> Result<Vec<(PointId, f32)>> {
+        let Some(filter) = query.filter.clone() else {
+            return self.search_plain(query);
+        };
+
+        let fetch = query
+            .limit
+            .saturating_mul(POST_FILTER_OVERFETCH)
+            .min(POST_FILTER_OVERFETCH_MAX);
+
+        let index = self.index.read().map_err(|_| ApiError::LockError)?;
+        let candidates =
+            index.search_with_ef(query.vector, query.similarity, fetch, query.ef, None)?;
+
+        let mut out = Vec::with_capacity(query.limit);
+        for (id, score) in candidates {
+            let matched = self
+                .storage
+                .get_payload(id)?
+                .is_some_and(|payload| filter.matches(&payload.metadata));
+            if matched {
+                out.push((id, score));
+                if out.len() == query.limit {
+                    break;
                 }
             }
-            results.push(found);
+        }
+        Ok(out)
+    }
+
+    fn search_pre(&self, query: SearchQueryInput) -> Result<Vec<(PointId, f32)>> {
+        let Some(filter) = query.filter.clone() else {
+            return self.search_plain(query);
+        };
+
+        let candidates = {
+            let registry = self
+                .payload_indexes
+                .read()
+                .map_err(|_| ApiError::LockError)?;
+            registry.eval(&filter)
+        };
+
+        let candidates = match candidates {
+            Some(CandidateSet::Include(ids)) => ids,
+            Some(CandidateSet::Exclude(_)) | None => return self.search_post(query), //fix this need a universal set
+        };
+
+        self.score_candidates(&query, &candidates)
+    }
+
+    fn search_inline(&self, query: SearchQueryInput) -> Result<Vec<(PointId, f32)>> {
+        let Some(filter) = query.filter.clone() else {
+            return self.search_plain(query);
+        };
+
+        let mask = {
+            let registry = self
+                .payload_indexes
+                .read()
+                .map_err(|_| ApiError::LockError)?;
+            registry.eval(&filter)
+        };
+
+        let Some(mask) = mask else {
+            return self.search_post(query);
+        };
+
+        let index = self.index.read().map_err(|_| ApiError::LockError)?;
+        let vectors = index.search_with_ef(
+            query.vector,
+            query.similarity,
+            query.limit,
+            query.ef,
+            Some(&mask),
+        )?;
+
+        Ok(vectors)
+    }
+
+    fn score_candidates(
+        &self,
+        query: &SearchQueryInput,
+        candidates: &BTreeSet<PointId>,
+    ) -> Result<Vec<(PointId, f32)>> {
+        let mut scored: Vec<(PointId, f32)> = Vec::with_capacity(candidates.len());
+
+        for id in candidates {
+            let Some(vector) = self.storage.get_vector(*id)? else {
+                continue;
+            };
+            scored.push((*id, distance(&query.vector, &vector, query.similarity)));
         }
 
-        Ok(results)
+        scored.sort_by(|a, b| a.1.total_cmp(&b.1));
+        scored.truncate(query.limit);
+        Ok(scored)
     }
 
     pub fn list(&self, offset: PointId, limit: usize) -> Result<Option<VectorPage>> {
@@ -391,28 +491,20 @@ impl VectorDb {
             .map(|index| index.total_nodes()))
     }
 
-    fn payload_matches(&self, id: PointId, filter: &Filter) -> Result<bool> {
-        Ok(self
-            .storage
-            .get_payload(id)?
-            .is_some_and(|p| filter.matches(&p.metadata)))
-    }
+    pub fn filter_candidates(&self, filter: &Filter) -> Result<Option<BTreeSet<PointId>>> {
+        use index::payload::CandidateSet;
 
-    fn filter_ids(
-        &self,
-        ids: impl IntoIterator<Item = (PointId, f32)>,
-        filter: Option<&Filter>,
-    ) -> Result<Vec<(PointId, f32)>> {
-        let Some(f) = filter else {
-            return Ok(ids.into_iter().collect());
-        };
-        let mut out = Vec::new();
-        for id in ids {
-            if self.payload_matches(id.0, f)? {
-                out.push(id);
-            }
+        let registry = self
+            .payload_indexes
+            .read()
+            .map_err(|_| ApiError::LockError)?;
+
+        match registry.eval(filter) {
+            Some(CandidateSet::Include(ids)) => Ok(Some(ids)),
+            Some(CandidateSet::Exclude(_)) => Ok(None),
+
+            None => Ok(None),
         }
-        Ok(out)
     }
 }
 

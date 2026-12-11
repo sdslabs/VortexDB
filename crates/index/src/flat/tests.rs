@@ -93,7 +93,7 @@ fn test_search_euclidean() {
         .unwrap();
 
     let results = index
-        .search(vec![0.0, 0.0], Similarity::Euclidean, 2)
+        .search(vec![0.0, 0.0], Similarity::Euclidean, 2, None)
         .unwrap();
     assert_eq!(results, vec![(id1, 2f32.sqrt()), (id2, 8f32.sqrt())]);
 }
@@ -123,7 +123,9 @@ fn test_search_cosine() {
         })
         .unwrap();
 
-    let results = index.search(vec![1.0, 1.0], Similarity::Cosine, 2).unwrap();
+    let results = index
+        .search(vec![1.0, 1.0], Similarity::Cosine, 2, None)
+        .unwrap();
     let ids: Vec<_> = results.into_iter().map(|(id, _)| id).collect();
     assert_eq!(ids, vec![id2, id1]);
 }
@@ -146,10 +148,14 @@ fn test_search_cosine_zero_vector() {
         })
         .unwrap();
 
-    let results = index.search(vec![1.0, 0.0], Similarity::Cosine, 2).unwrap();
+    let results = index
+        .search(vec![1.0, 0.0], Similarity::Cosine, 2, None)
+        .unwrap();
     assert_eq!(results, vec![(id1, 0.0), (id2, 1.0)]);
 
-    let results = index.search(vec![0.0, 0.0], Similarity::Cosine, 2).unwrap();
+    let results = index
+        .search(vec![0.0, 0.0], Similarity::Cosine, 2, None)
+        .unwrap();
     assert!(results.iter().all(|(_, d)| *d == 1.0));
 }
 
@@ -179,7 +185,7 @@ fn test_search_manhattan() {
         .unwrap();
 
     let results = index
-        .search(vec![0.0, 0.0], Similarity::Manhattan, 2)
+        .search(vec![0.0, 0.0], Similarity::Manhattan, 2, None)
         .unwrap();
     assert_eq!(results, vec![(id1, 2.0), (id2, 4.0)]);
 }
@@ -210,7 +216,7 @@ fn test_search_hamming() {
         .unwrap();
 
     let results = index
-        .search(vec![1.0, 0.0, 0.0, 0.0], Similarity::Hamming, 2)
+        .search(vec![1.0, 0.0, 0.0, 0.0], Similarity::Hamming, 2, None)
         .unwrap();
     let ids: Vec<_> = results.into_iter().map(|(id, _)| id).collect();
     assert_eq!(ids, vec![id2, id3]);

@@ -204,6 +204,13 @@ fn test_checkpoint_writes_header() {
         INMEMORY_CHECKPOINT_VERSION
     );
 
+    let mut catalog_len_bytes = [0u8; size_of::<u64>()];
+    file.read_exact(&mut catalog_len_bytes).unwrap();
+    let catalog_len = u64::from_le_bytes(catalog_len_bytes) as usize;
+
+    let mut catalog_bytes = vec![0u8; catalog_len];
+    file.read_exact(&mut catalog_bytes).unwrap();
+
     let mut count_bytes = [0u8; size_of::<u64>()];
     file.read_exact(&mut count_bytes).unwrap();
     assert_eq!(u64::from_le_bytes(count_bytes), 1);

@@ -3,11 +3,13 @@ pub use error::{IndexError, Result};
 
 pub mod error;
 
+use crate::payload::CandidateSet;
 use serde::{Deserialize, Serialize};
 use storage::StorageEngine;
 pub mod flat;
 pub mod hnsw;
 pub mod kd_tree;
+pub mod payload;
 
 pub trait VectorIndex: Send + Sync + SerializableIndex {
     fn insert(&mut self, vector: IndexedVector) -> Result<()>;
@@ -20,6 +22,7 @@ pub trait VectorIndex: Send + Sync + SerializableIndex {
         query_vector: DenseVector,
         similarity: Similarity,
         k: usize,
+        mask: Option<&CandidateSet>,
     ) -> Result<Vec<(PointId, f32)>>; // Return a Vec of (id, distance) of closest vectors (length max k)
 
     fn search_with_ef(
@@ -28,8 +31,9 @@ pub trait VectorIndex: Send + Sync + SerializableIndex {
         similarity: Similarity,
         k: usize,
         _ef: Option<usize>,
+        mask: Option<&CandidateSet>,
     ) -> Result<Vec<(PointId, f32)>> {
-        self.search(query_vector, similarity, k)
+        self.search(query_vector, similarity, k, mask)
     }
 
     fn insert_batch(&mut self, vectors: Vec<IndexedVector>) -> Result<()> {

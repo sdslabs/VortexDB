@@ -98,8 +98,12 @@ fn test_search_matches_flat_small() {
     let k = 2;
 
     for q in queries {
-        let flat_ids = flat.search(q.clone(), Similarity::Euclidean, k).unwrap();
-        let hnsw_ids = hnsw.search(q.clone(), Similarity::Euclidean, k).unwrap();
+        let flat_ids = flat
+            .search(q.clone(), Similarity::Euclidean, k, None)
+            .unwrap();
+        let hnsw_ids = hnsw
+            .search(q.clone(), Similarity::Euclidean, k, None)
+            .unwrap();
 
         //both return the same number of results and that HNSW matches Flat for this tiny dataset
         assert_eq!(hnsw_ids.len(), k.min(flat_ids.len()));
@@ -111,7 +115,7 @@ fn test_search_matches_flat_small() {
 fn test_search_empty_index_returns_empty() {
     let index = HnswIndex::new(Similarity::Euclidean, 2);
     let res = index
-        .search(vec![0.0, 0.0], Similarity::Euclidean, 3)
+        .search(vec![0.0, 0.0], Similarity::Euclidean, 3, None)
         .unwrap();
     assert!(res.is_empty());
 }
@@ -119,7 +123,7 @@ fn test_search_empty_index_returns_empty() {
 #[test]
 fn test_search_rejects_mismatched_similarity() {
     let index = HnswIndex::new(Similarity::Euclidean, 2);
-    let res = index.search(vec![0.0, 0.0], Similarity::Manhattan, 1);
+    let res = index.search(vec![0.0, 0.0], Similarity::Manhattan, 1, None);
     assert!(matches!(res, Err(IndexError::UnsupportedSimilarity { .. })));
 }
 
@@ -133,7 +137,7 @@ fn test_search_k_zero_returns_empty() {
         })
         .unwrap();
     let res = index
-        .search(vec![0.0, 0.0], Similarity::Euclidean, 0)
+        .search(vec![0.0, 0.0], Similarity::Euclidean, 0, None)
         .unwrap();
     assert!(res.is_empty());
 }
@@ -154,7 +158,7 @@ fn test_search_cosine_normalization_basic() {
         })
         .unwrap();
     let res = index
-        .search(vec![10.0, 0.0], Similarity::Cosine, 1)
+        .search(vec![10.0, 0.0], Similarity::Cosine, 1, None)
         .unwrap();
     assert_eq!(res, vec![(ID1, 0.0)]);
 }
@@ -188,7 +192,7 @@ fn test_soft_delete_and_search_skip() {
 
     // Search near id=2 should not return 2
     let res = index
-        .search(vec![0.9, 0.1], Similarity::Euclidean, 2)
+        .search(vec![0.9, 0.1], Similarity::Euclidean, 2, None)
         .unwrap();
     assert!(!res.iter().any(|(id, _)| *id == ID2));
 

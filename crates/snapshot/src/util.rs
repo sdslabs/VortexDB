@@ -18,6 +18,11 @@ pub fn metadata_filename(id: &Uuid) -> String {
 }
 
 #[inline]
+pub fn payload_filename(id: &Uuid) -> String {
+    format!("{}-payload-index.bin", id)
+}
+
+#[inline]
 pub fn topology_filename(id: &Uuid) -> String {
     format!("{}-index-topo.bin", id)
 }
@@ -84,6 +89,27 @@ pub fn save_topology(
         .map_err(|e| DbError::SnapshotError(format!("Could not write topology file: {}", e)))?;
 
     Ok(topology_file_path)
+}
+
+pub fn save_payload(
+    path: &Path,
+    uuid: Uuid,
+    bytes: &[u8],
+    magic: &Magic,
+) -> Result<PathBuf, DbError> {
+    let payload_file_path = path.join(payload_filename(&uuid));
+
+    let mut file = std::fs::File::create(payload_file_path.clone())
+        .map_err(|e| DbError::SnapshotError(format!("Could not create payload file: {}", e)))?;
+
+    file.write_all(magic)
+        .map_err(|e| DbError::SnapshotError(format!("Could not write payload file: {}", e)))?;
+    file.write_all(&bytes.len().to_le_bytes())
+        .map_err(|e| DbError::SnapshotError(format!("Could not write payload file: {}", e)))?;
+    file.write_all(bytes)
+        .map_err(|e| DbError::SnapshotError(format!("Could not write payload file: {}", e)))?;
+
+    Ok(payload_file_path)
 }
 
 pub fn compress_archive(path: &Path, files: &[&Path]) -> Result<(), Error> {

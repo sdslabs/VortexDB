@@ -14,8 +14,9 @@ use tokio::net::TcpListener;
 use tracing::info;
 
 use handler::{
-    batch_insert_handler, batch_search_handler, delete_point_handler, get_point_handler,
-    health_handler, insert_point_handler, root_handler, search_points_handler,
+    batch_insert_handler, batch_search_handler, create_index_handler, delete_point_handler,
+    drop_index_handler, get_point_handler, health_handler, insert_point_handler,
+    list_indexes_handler, root_handler, search_points_handler,
 };
 
 #[derive(Clone)]
@@ -35,6 +36,8 @@ pub fn create_router(db: Arc<VectorDb>, keys: Arc<defs::ApiKeyStore>) -> Router 
         .route("/points", post(insert_point_handler))
         .route("/points/{id}", delete(delete_point_handler))
         .route("/points/batch", post(batch_insert_handler))
+        .route("/index", post(create_index_handler))
+        .route("/index/{field}", delete(drop_index_handler))
         .route_layer(middleware::from_fn_with_state(
             app_state.clone(),
             auth::require_write_key,
@@ -44,6 +47,7 @@ pub fn create_router(db: Arc<VectorDb>, keys: Arc<defs::ApiKeyStore>) -> Router 
         .route("/points/{id}", get(get_point_handler))
         .route("/points/search", post(search_points_handler))
         .route("/points/search/batch", post(batch_search_handler))
+        .route("/index", get(list_indexes_handler))
         .route_layer(middleware::from_fn_with_state(
             app_state.clone(),
             auth::require_read_key,

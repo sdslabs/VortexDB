@@ -3,7 +3,10 @@ use std::sync::Arc;
 
 use crate::error::GrpcError;
 use crate::interceptors;
-use crate::service::vectordb::{ContentType, Uuid};
+use crate::service::vectordb::{
+    ContentType, CreateIndexRequest, DropIndexRequest, ListIndexesRequest, ListIndexesResponse,
+    Uuid,
+};
 use crate::utils::log_rpc;
 use crate::{constants::SIMILARITY_PROTOBUFF_MAP, utils::ServerEndpoint};
 use defs::SearchQueryInput;
@@ -57,12 +60,15 @@ impl VectorDb for VectorDBService {
                 ContentType::Text => defs::ContentType::Text,
                 ContentType::Image => defs::ContentType::Image,
             };
+        let payload_metadata = crate::convertor::proto_map_to_json(payload.metadata)
+            .map_err(Status::invalid_argument)?;
 
         let point_id = self.vector_db.insert(
             dense_vector.unwrap().values,
             defs::Payload {
                 content_type: payload_type,
                 content: payload_content,
+                metadata: payload_metadata,
             },
         );
 
@@ -95,6 +101,7 @@ impl VectorDb for VectorDBService {
                 defs::ContentType::Image => ContentType::Image as i32,
             },
             content: p.content,
+            metadata: crate::convertor::json_map_to_proto(&p.metadata),
         });
 
         Ok(Response::new(Point {
@@ -131,6 +138,13 @@ impl VectorDb for VectorDBService {
             return Err(Status::invalid_argument("Limit must be greater than zero"));
         }
 
+        let filter = match search_request.filter {
+            Some(f) => crate::convertor::filter_from_proto(f).map_err(Status::invalid_argument)?,
+            None => None,
+        };
+        let filter_mode = crate::convertor::filter_mode_from_proto(search_request.filter_mode)
+            .map_err(Status::invalid_argument)?;
+
         let result_point_ids = self
             .vector_db
             .search(SearchQueryInput {
@@ -138,6 +152,8 @@ impl VectorDb for VectorDBService {
                 similarity: *similarity,
                 limit: limit as usize,
                 ef: (search_request.ef > 0).then_some(search_request.ef as usize),
+                filter,
+                filter_mode,
             })
             .map_err(|e| Status::from(crate::error::GrpcError::from(e)))?;
 
@@ -200,6 +216,7 @@ impl VectorDb for VectorDBService {
                     ContentType::Image => defs::ContentType::Image,
                 },
                 content: p.content,
+                metadata: crate::convertor::proto_map_to_json(p.metadata).unwrap_or_default(),
             });
 
             let id = self
@@ -232,6 +249,14 @@ impl VectorDb for VectorDBService {
                 .get(query.similarity as usize)
                 .ok_or(tonic::Status::invalid_argument("Invalid similarity"))?;
 
+            let filter = match query.filter {
+                Some(f) => crate::convertor::filter_from_proto(f)
+                    .map_err(tonic::Status::invalid_argument)?,
+                None => None,
+            };
+            let filter_mode = crate::convertor::filter_mode_from_proto(query.filter_mode)
+                .map_err(Status::invalid_argument)?;
+
             let ids = self
                 .vector_db
                 .search(SearchQueryInput {
@@ -242,6 +267,8 @@ impl VectorDb for VectorDBService {
                     similarity: *similarity,
                     limit: query.limit as usize,
                     ef: (query.ef > 0).then_some(query.ef as usize),
+                    filter,
+                    filter_mode,
                 })
                 .map_err(|e| tonic::Status::from(GrpcError::from(e)))?;
 
@@ -266,7 +293,53 @@ impl VectorDb for VectorDBService {
 
         Ok(tonic::Response::new(SearchPointsBatchResponse { results }))
     }
+
+    async fn create_index(
+        &self,
+        request: Request<CreateIndexRequest>,
+    ) -> Result<Response<()>, Status> {
+        log_rpc("create_index", self.logging);
+        interceptors::require_write_role(&request)?;
+
+        let inner = request.into_inner();
+        let schema = crate::convertor::field_type_from_proto(inner.field_type)
+            .map_err(Status::invalid_argument)?;
+
+        self.vector_db
+            .create_index(&inner.field_name, schema)
+            .map_err(|e| Status::from(GrpcError::from(e)))?;
+
+        Ok(Response::new(()))
+    }
+
+    async fn drop_index(&self, request: Request<DropIndexRequest>) -> Result<Response<()>, Status> {
+        log_rpc("drop_index", self.logging);
+        interceptors::require_write_role(&request)?;
+
+        let inner = request.into_inner();
+
+        self.vector_db
+            .drop_index(&inner.field_name)
+            .map_err(|e| Status::from(GrpcError::from(e)))?;
+
+        Ok(Response::new(()))
+    }
+
+    async fn list_indexes(
+        &self,
+        _request: Request<ListIndexesRequest>,
+    ) -> Result<Response<ListIndexesResponse>, Status> {
+        log_rpc("list_indexes", self.logging);
+
+        let fields = self
+            .vector_db
+            .list_indexes()
+            .map_err(|e| Status::from(GrpcError::from(e)))?;
+
+        Ok(Response::new(ListIndexesResponse { fields }))
+    }
 }
+
 pub async fn run_server(
     vector_db_service: VectorDBService,
     endpoint: ServerEndpoint,

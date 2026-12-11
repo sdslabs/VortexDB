@@ -50,8 +50,14 @@ impl From<api::error::ApiError> for GrpcError {
             ApiError::Index { source } => GrpcError::Internal {
                 message: format!("index error: {:?}", source),
             },
+            ApiError::IndexCreation { field, message } => GrpcError::InvalidArgument {
+                message: format!("failed to create index for '{field}': {message}",),
+            },
             ApiError::PointNotFound { id } => GrpcError::NotFound {
                 message: format!("point not found: {}", id),
+            },
+            ApiError::IndexDrop { field, message } => GrpcError::NotFound {
+                message: format!("failed to drop index '{field}': {message}"),
             },
             ApiError::InvalidSearchLimit { limit } => GrpcError::InvalidArgument {
                 message: format!("invalid search limit: {}", limit),
@@ -120,6 +126,13 @@ impl From<storage::error::StorageError> for GrpcError {
             StorageError::Deserialization { id, source: _ } => GrpcError::Internal {
                 message: format!("failed to deserialize point {}", id),
             },
+            StorageError::MetadataSerialization { id, source: _ } => GrpcError::Internal {
+                message: format!("failed to serialize metadata of {}", id),
+            },
+            StorageError::MetadataDeserialization { id, source: _ } => GrpcError::Internal {
+                message: format!("failed to deserialize metadata of {}", id),
+            },
+
             StorageError::RocksDbInitialization {} => GrpcError::Internal {
                 message: "failed to initialize storage".to_string(),
             },

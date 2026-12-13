@@ -72,6 +72,11 @@ impl VectorDBService {
     }
 }
 
+fn parse_point_id(value: &str) -> Result<UuidCrate, Status> {
+    UuidCrate::from_str(value)
+        .map_err(|_| Status::invalid_argument(format!("invalid point id: '{value}'")))
+}
+
 /// map the protobuf index-type enum onto the domain enum
 fn index_type_from_proto(value: i32) -> Result<index::IndexType, Status> {
     match vectordb::IndexType::try_from(value) {
@@ -180,8 +185,10 @@ impl VectorDb for VectorDBService {
 
         let db = self.collection(&c_id)?;
 
+        let point_uuid = parse_point_id(&point_id)?;
+
         let point_opt = db
-            .get(UuidCrate::from_str(&point_id).unwrap())
+            .get(point_uuid)
             .map_err(|e| Status::from(crate::error::GrpcError::from(e)))?;
 
         // return error if not found
@@ -280,7 +287,9 @@ impl VectorDb for VectorDBService {
 
         let db = self.collection(&c_id)?;
 
-        match db.delete(UuidCrate::from_str(&point_id).unwrap()) {
+        let point_uuid = parse_point_id(&point_id)?;
+
+        match db.delete(point_uuid) {
             Ok(found) => {
                 if found {
                     Ok(Response::new(()))

@@ -3,7 +3,7 @@ use crate::service::vectordb::vector_db_client::VectorDbClient;
 use crate::service::vectordb::{
     CollectionId, CollectionInfo, ContentType, DenseVector, IndexType as ProtoIndexType,
     InsertVectorRequest, ListCollectionsRequest, Payload, PointId, PointReference, SearchRequest,
-    Similarity as ProtoSimilarity,
+    Similarity as ProtoSimilarity, Uuid,
 };
 use crate::service::{VectorDBService, run_server};
 use crate::utils::ServerEndpoint;
@@ -590,6 +590,41 @@ async fn test_lifecycle_rpcs_require_root_password() {
     let mut request = tonic::Request::new(ListCollectionsRequest {});
     append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
     assert!(client.list_collections(request).await.is_ok());
+}
+
+fn point_reference(value: &str) -> PointReference {
+    PointReference {
+        id: Some(PointId {
+            id: Some(Uuid {
+                value: value.to_string(),
+            }),
+        }),
+        collection_id: None,
+    }
+}
+
+#[tokio::test]
+async fn test_malformed_point_id_is_rejected() {
+    let (server_addr, _temp_dir) = start_test_server().await.unwrap();
+    let mut client = create_test_client(server_addr).await.unwrap();
+
+    for bad in ["not-a-uuid", ""] {
+        let mut request = tonic::Request::new(point_reference(bad));
+        append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+        assert_eq!(
+            client.get_point(request).await.unwrap_err().code(),
+            tonic::Code::InvalidArgument,
+            "get_point should reject {bad:?} with INVALID_ARGUMENT"
+        );
+
+        let mut request = tonic::Request::new(point_reference(bad));
+        append_test_auth_header(&mut request, TEST_AUTH_BEARER_TOKEN);
+        assert_eq!(
+            client.delete_point(request).await.unwrap_err().code(),
+            tonic::Code::InvalidArgument,
+            "delete_point should reject {bad:?} with INVALID_ARGUMENT"
+        );
+    }
 }
 
 #[tokio::test]

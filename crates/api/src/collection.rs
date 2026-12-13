@@ -199,12 +199,13 @@ impl CollectionManager {
         {
             let mut specs = self.specs.write().map_err(|_| ApiError::LockError)?;
             specs.insert(spec.id.clone(), spec);
-        }
 
-        // Persist last: if this fails the collection is live but not durable, so a
-        // restart discards it and leaves its directory as an orphan - never the other
-        // way round, where the registry points at something unrecoverable.
-        self.save_catalog()?;
+            // Persist while the write guard is still held, so a concurrent list() can never
+            // observe the collection before it is durable. If this fails the insertion
+            // stays in memory and create returns Err and a restart
+            // drops the collection, leaving its directory as an orphan.
+            self.write_catalog_locked(&specs)?;
+        }
 
         Ok(db)
     }
@@ -247,11 +248,12 @@ impl CollectionManager {
         {
             let mut specs = self.specs.write().map_err(|_| ApiError::LockError)?;
             specs.remove(key);
-        }
 
-        // a crash here leaves an orphan directory, which is recoverable,
-        // rather than an entry pointing at a directory being deleted
-        self.save_catalog()?;
+            // Persist under the same guard, so the removal becomes visible to readers only
+            // once it is durable. A crash after this leaves an orphan directory, which is
+            // recoverable, rather than an entry pointing at a directory being deleted.
+            self.write_catalog_locked(&specs)?;
+        }
 
         // an ongoing request may still hold this collection open, so in this case the
         // directory survives and is reported on a future startup
@@ -265,22 +267,28 @@ impl CollectionManager {
         Ok(())
     }
 
+    // Snapshot specs and persist. Callers that already hold the specs guard must call
+    // write_catalog_locked directly - re-acquiring results in a deadlock, since RwLock is not reentrant
     fn save_catalog(&self) -> Result<()> {
+        let specs = self.specs.read().map_err(|_| ApiError::LockError)?;
+        self.write_catalog_locked(&specs)
+    }
+
+    // Persist the given snapshot
+    // Lock order is specs (held by the caller) then catalog_write_lock
+    fn write_catalog_locked(&self, specs: &HashMap<String, CollectionSpec>) -> Result<()> {
         // lock held from the snapshot through the rename
         let _catalog_guard = self
             .catalog_write_lock
             .lock()
             .map_err(|_| ApiError::LockError)?;
 
-        let catalog = {
-            let specs = self.specs.read().map_err(|_| ApiError::LockError)?;
-            CatalogFile {
-                version: CATALOG_VERSION,
-                collections: specs
-                    .iter()
-                    .map(|(name, spec)| (name.clone(), spec.clone()))
-                    .collect(),
-            }
+        let catalog = CatalogFile {
+            version: CATALOG_VERSION,
+            collections: specs
+                .iter()
+                .map(|(name, spec)| (name.clone(), spec.clone()))
+                .collect(),
         };
 
         // serialize in mem first (serialization failure never corrupts the file)

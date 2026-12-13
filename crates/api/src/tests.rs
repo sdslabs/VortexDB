@@ -595,19 +595,19 @@ fn test_delete_collection() {
     );
 }
 
-// #[test]
-// fn test_delete_default_is_refused() {
-//     let (manager, _temp_dir) = create_test_manager();
+#[test]
+fn test_delete_default_is_refused() {
+    let (manager, _temp_dir) = create_test_manager();
 
-//     assert!(matches!(
-//         manager.delete(DEFAULT_COLLECTION),
-//         Err(ApiError::ReservedCollection { .. })
-//     ));
+    assert!(matches!(
+        manager.delete(DEFAULT_COLLECTION),
+        Err(ApiError::ReservedCollection { .. })
+    ));
 
-//     // the default collection is not deleted
-//     assert!(manager.get(DEFAULT_COLLECTION).is_ok());
-//     assert!(manager.get("").is_ok());
-// }
+    // the default collection is not deleted
+    assert!(manager.get(DEFAULT_COLLECTION).is_ok());
+    assert!(manager.get("").is_ok());
+}
 
 #[test]
 fn test_delete_unknown_collection() {
@@ -669,4 +669,57 @@ fn test_collections_survive_restart() {
         .unwrap();
     assert_eq!(spec.dimension, 4);
     assert_eq!(spec.index_type, IndexType::Flat);
+}
+
+#[test]
+fn test_concurrent_creates_all_reach_the_catalog() {
+    let temp_dir = tempdir().unwrap();
+
+    // InMemory storage is deliberate: `create` holds the `collections` write lock across
+    // `init_api`, and a RocksDB open is slow enough to stagger the creates so their
+    // catalog writes never overlap - which makes the test pass even without the lock.
+    // InMemory makes `init_api` effectively instant, so the writes really do race.
+    let config = DbConfig {
+        storage_type: StorageType::InMemory,
+        index_type: IndexType::Flat,
+        data_path: temp_dir.path().to_path_buf(),
+        dimension: 3,
+        similarity: Similarity::Cosine,
+        hnsw_config: HnswConfig::default(),
+        kd_tree_config: KDTreeConfig::default(),
+    };
+
+    let manager = Arc::new(
+        CollectionManager::new(temp_dir.path().to_path_buf(), config).unwrap(),
+    );
+
+    let names: Vec<String> = (0..16).map(|i| format!("c{i}")).collect();
+
+    let handles: Vec<_> = names
+        .iter()
+        .map(|name| {
+            let manager = Arc::clone(&manager);
+            let spec = collection_spec(name);
+            std::thread::spawn(move || manager.create(spec).map(|_| ()))
+        })
+        .collect();
+
+    // Every create must succeed: without the lock, concurrent writers collide on the
+    // shared `catalog.json.tmp` and at least one rename fails with ENOENT.
+    for handle in handles {
+        handle.join().unwrap().unwrap();
+    }
+
+    // ...and the last writer must not install a snapshot taken before another's insert.
+    // Both the in-memory view and the file on disk must contain everything that returned Ok.
+    let listed = collection_ids(&manager);
+    let catalog = std::fs::read_to_string(temp_dir.path().join("catalog.json")).unwrap();
+
+    for name in &names {
+        assert!(listed.contains(name), "{name} missing from list()");
+        assert!(
+            catalog.contains(name),
+            "{name} missing from catalog.json after concurrent creates"
+        );
+    }
 }

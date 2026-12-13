@@ -315,8 +315,6 @@ impl VectorDb for VectorDBService {
 
             let c_id = vec.collection_id.map(|c| c.id).unwrap_or_default();
 
-            // TODO : Check for same c_id throughout the all vectors
-
             let db = self.collection(&c_id)?;
 
             let id = db

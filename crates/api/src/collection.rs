@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use defs::{Dimension, Similarity};
 use index::IndexType;
@@ -46,9 +46,9 @@ pub struct CollectionManager {
     defaults: DbConfig,
     collections: RwLock<HashMap<String, Arc<VectorDb>>>,
     specs: RwLock<HashMap<String, CollectionSpec>>,
+    catalog_write_lock: Mutex<()>,
 }
 
-// TODO : rethink how to implement "default" collection (whether to have a 'default' collection or not)
 impl CollectionManager {
     pub fn new(root: PathBuf, defaults: DbConfig) -> Result<Self> {
         let collections_root = root.join("collections");
@@ -105,6 +105,7 @@ impl CollectionManager {
             defaults,
             collections: RwLock::new(collections),
             specs: RwLock::new(specs.into_iter().collect()),
+            catalog_write_lock: Mutex::new(()),
         };
 
         if catalog_dirty {
@@ -265,6 +266,12 @@ impl CollectionManager {
     }
 
     fn save_catalog(&self) -> Result<()> {
+        // lock held from the snapshot through the rename
+        let _catalog_guard = self
+            .catalog_write_lock
+            .lock()
+            .map_err(|_| ApiError::LockError)?;
+
         let catalog = {
             let specs = self.specs.read().map_err(|_| ApiError::LockError)?;
             CatalogFile {

@@ -175,7 +175,7 @@ impl CollectionManager {
 
         // load/build config
         let cfg = DbConfig {
-            data_path: path,
+            data_path: path.clone(),
             dimension: spec.dimension,
             similarity: spec.similarity,
             index_type: spec.index_type,
@@ -191,7 +191,22 @@ impl CollectionManager {
                 });
             }
 
-            let db = Arc::new(init_api(cfg)?);
+            // remove dir if init_api fails after dir is created
+            let db = match init_api(cfg) {
+                Ok(db) => Arc::new(db),
+                Err(e) => {
+                    if path.exists()
+                        && let Err(rm) = fs::remove_dir_all(&path)
+                    {
+                        tracing::warn!(
+                            "could not clean up partially created collection dir {}: {rm}",
+                            path.display()
+                        );
+                    }
+                    return Err(e);
+                }
+            };
+
             collections.insert(spec.id.clone(), Arc::clone(&db));
             db
         };

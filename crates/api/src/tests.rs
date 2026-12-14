@@ -723,3 +723,30 @@ fn test_concurrent_creates_all_reach_the_catalog() {
         );
     }
 }
+
+#[test]
+fn test_failed_persist_rolls_back_the_create() {
+    let (manager, temp_dir) = create_test_manager();
+    let data = temp_dir.path().to_path_buf();
+
+    // Making the temp path a directory forces `fs::write` to fail with EISDIR, so the
+    // catalog write fails *after* the collection is registered and its directory created.
+    let tmp = data.join("catalog.json.tmp");
+    std::fs::create_dir(&tmp).unwrap();
+
+    assert!(
+        manager.create(collection_spec("products")).is_err(),
+        "create should fail when the catalog cannot be written"
+    );
+
+    // The registration must be rolled back, not left live-but-not-durable.
+    assert!(matches!(
+        manager.get("products"),
+        Err(ApiError::CollectionNotFound { .. })
+    ));
+    assert!(!data.join("collections").join("products").exists());
+
+    // ...and the name is immediately reusable.
+    std::fs::remove_dir(&tmp).unwrap();
+    assert!(manager.create(collection_spec("products")).is_ok());
+}

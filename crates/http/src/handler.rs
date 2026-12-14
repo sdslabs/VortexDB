@@ -141,6 +141,7 @@ fn api_error_to_response(err: &ApiError) -> (StatusCode, String) {
         ApiError::InvalidCollectionName { .. } => (StatusCode::BAD_REQUEST, err.to_string()),
         ApiError::ReservedCollection { .. } => (StatusCode::CONFLICT, err.to_string()),
         ApiError::CatalogError { .. } => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+        ApiError::CollectionDirectoryConflict { .. } => (StatusCode::CONFLICT, err.to_string()),
         ApiError::Storage { source } => match source {
             // storage errors are internal IO/serialization issues
             StorageError::RocksDbOpen { .. }

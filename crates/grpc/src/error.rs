@@ -72,6 +72,11 @@ impl From<api::error::ApiError> for GrpcError {
             ApiError::CatalogError { reason } => GrpcError::Internal {
                 message: format!("catalog error: {}", reason),
             },
+            ApiError::CollectionDirectoryConflict { name, reason } => {
+                GrpcError::FailedPrecondition {
+                    message: format!("collection '{name}' storage conflict: {reason}"),
+                }
+            }
         }
     }
 }

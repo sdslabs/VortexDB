@@ -211,15 +211,32 @@ impl CollectionManager {
             db
         };
 
+        let id = spec.id.clone();
         {
             let mut specs = self.specs.write().map_err(|_| ApiError::LockError)?;
-            specs.insert(spec.id.clone(), spec);
+            specs.insert(id.clone(), spec);
 
-            // Persist while the write guard is still held, so a concurrent list() can never
-            // observe the collection before it is durable. If this fails the insertion
-            // stays in memory and create returns Err and a restart
-            // drops the collection, leaving its directory as an orphan.
-            self.write_catalog_locked(&specs)?;
+            if let Err(e) = self.write_catalog_locked(&specs) {
+                specs.remove(&id);
+                drop(specs);
+
+                if let Ok(mut collections) = self.collections.write() {
+                    collections.remove(&id);
+                }
+
+                drop(db);
+
+                if path.exists()
+                    && let Err(rm) = fs::remove_dir_all(&path)
+                {
+                    tracing::warn!(
+                        "could not clean up collection dir {} after a failed persist: {rm}",
+                        path.display()
+                    );
+                }
+
+                return Err(e);
+            }
         }
 
         Ok(db)

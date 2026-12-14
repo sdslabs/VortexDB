@@ -162,16 +162,7 @@ impl CollectionManager {
             });
         }
 
-        // Check for existing dir/collection of the same name in root/collections dir
-        // (as the 'collections' HashMap may not contain the collection which have been created during previous startups)
-        // This may lead to opening of existing RocksDB and the new collection (acc. to the user)
-        // would inherit the points of the already exisiting collection
         let path = self.root.join("collections").join(&spec.id);
-        if path.exists() {
-            return Err(ApiError::CollectionAlreadyExists {
-                name: spec.id.clone(),
-            });
-        }
 
         // load/build config
         let cfg = DbConfig {
@@ -188,6 +179,18 @@ impl CollectionManager {
             if collections.contains_key(&spec.id) {
                 return Err(ApiError::CollectionAlreadyExists {
                     name: spec.id.clone(),
+                });
+            }
+
+            if path.exists() {
+                return Err(ApiError::CollectionDirectoryConflict {
+                    name: spec.id.clone(),
+                    reason: format!(
+                        "a data directory exists at '{}' but the collection is not registered; \
+                         it is left over from a failed create/delete or a lost catalog, so \
+                         remove it manually or adopt it",
+                        path.display()
+                    ),
                 });
             }
 
@@ -287,13 +290,18 @@ impl CollectionManager {
             self.write_catalog_locked(&specs)?;
         }
 
-        // an ongoing request may still hold this collection open, so in this case the
-        // directory survives and is reported on a future startup
         let path = self.root.join("collections").join(key);
         if path.exists()
             && let Err(e) = fs::remove_dir_all(&path)
         {
-            tracing::warn!("could not remove collection dir {}: {e}", path.display());
+            return Err(ApiError::CollectionDirectoryConflict {
+                name: key.to_string(),
+                reason: format!(
+                    "the collection was unregistered but its data directory '{}' could not be \
+                     removed: {e}; remove it manually before reusing the name",
+                    path.display()
+                ),
+            });
         }
 
         Ok(())

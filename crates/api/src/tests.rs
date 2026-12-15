@@ -625,10 +625,50 @@ fn test_create_refuses_existing_directory() {
 
     std::fs::create_dir_all(temp_dir.path().join("collections").join("products")).unwrap();
 
-    // refuse name rather than silently reopening the existing RocksDB
+    // refuse the name rather than silently reopening the existing RocksDB - and report the
+    // actual problem (an unregistered directory) instead of "already exists", which would
+    // be misleading for a collection that was never created
     assert!(matches!(
         manager.create(collection_spec("products")),
-        Err(ApiError::CollectionAlreadyExists { .. })
+        Err(ApiError::CollectionDirectoryConflict { .. })
+    ));
+}
+
+#[test]
+fn test_delete_surfaces_a_directory_it_could_not_remove() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (manager, temp_dir) = create_test_manager();
+    manager.create(collection_spec("products")).unwrap();
+
+    let collections_dir = temp_dir.path().join("collections");
+
+    // Non-writable parent: remove_dir_all can unlink the files but not rmdir the now-empty
+    // directory, so cleanup fails while the catalog write (in the data root) succeeds.
+    let original = std::fs::metadata(&collections_dir).unwrap().permissions();
+    let mut readonly = original.clone();
+    readonly.set_mode(0o555);
+    std::fs::set_permissions(&collections_dir, readonly).unwrap();
+
+    let result = manager.delete("products");
+
+    std::fs::set_permissions(&collections_dir, original).unwrap();
+
+    // the caller is told, instead of the failure living only in the server logs
+    assert!(
+        matches!(result, Err(ApiError::CollectionDirectoryConflict { .. })),
+        "delete should surface a cleanup failure to the caller"
+    );
+
+    // it is unregistered, so a retry of create reports the real cause rather than
+    // a misleading "already exists"
+    assert!(matches!(
+        manager.get("products"),
+        Err(ApiError::CollectionNotFound { .. })
+    ));
+    assert!(matches!(
+        manager.create(collection_spec("products")),
+        Err(ApiError::CollectionDirectoryConflict { .. })
     ));
 }
 
@@ -646,13 +686,13 @@ fn test_collections_survive_restart() {
     };
 
     // session A: create a collection and put a point in it
-    {
+    let point_id = {
         let manager = CollectionManager::new(dir.path().to_path_buf(), config()).unwrap();
         let products = manager.create(collection_spec("products")).unwrap();
         products
             .insert(vec![1.0, 2.0, 3.0, 4.0], test_payload("old"))
-            .unwrap();
-    } // process "ends"
+            .unwrap()
+    }; // process "ends"
 
     assert!(dir.path().join("catalog.json").is_file());
 
@@ -660,7 +700,7 @@ fn test_collections_survive_restart() {
     let manager = CollectionManager::new(dir.path().to_path_buf(), config()).unwrap();
 
     // the collection is registered again, with its schema intact
-    assert!(manager.get("products").is_ok());
+    let products = manager.get("products").unwrap();
     let spec = manager
         .list()
         .unwrap()
@@ -669,6 +709,26 @@ fn test_collections_survive_restart() {
         .unwrap();
     assert_eq!(spec.dimension, 4);
     assert_eq!(spec.index_type, IndexType::Flat);
+
+    // ...and so is the data. The catalog only proves the *schema* survived; these two
+    // prove the per-collection storage reopened with its points and that the index was
+    // rebuilt from them rather than coming back empty.
+    let point = products.get(point_id).unwrap().unwrap();
+    assert_eq!(point.vector.unwrap(), vec![1.0, 2.0, 3.0, 4.0]);
+    assert_eq!(point.payload.unwrap().content, "old");
+
+    let found = products
+        .search(SearchQueryInput {
+            vector: vec![1.0, 2.0, 3.0, 4.0],
+            similarity: Similarity::Cosine,
+            limit: 1,
+            ef: None,
+        })
+        .unwrap();
+    assert_eq!(found, vec![point_id]);
+
+    // and it belongs to `products`, not to `default`
+    assert!(manager.get("default").unwrap().get(point_id).unwrap().is_none());
 }
 
 #[test]
@@ -689,9 +749,7 @@ fn test_concurrent_creates_all_reach_the_catalog() {
         kd_tree_config: KDTreeConfig::default(),
     };
 
-    let manager = Arc::new(
-        CollectionManager::new(temp_dir.path().to_path_buf(), config).unwrap(),
-    );
+    let manager = Arc::new(CollectionManager::new(temp_dir.path().to_path_buf(), config).unwrap());
 
     let names: Vec<String> = (0..16).map(|i| format!("c{i}")).collect();
 

@@ -728,7 +728,14 @@ fn test_collections_survive_restart() {
     assert_eq!(found, vec![point_id]);
 
     // and it belongs to `products`, not to `default`
-    assert!(manager.get("default").unwrap().get(point_id).unwrap().is_none());
+    assert!(
+        manager
+            .get("default")
+            .unwrap()
+            .get(point_id)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]

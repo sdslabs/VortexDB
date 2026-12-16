@@ -727,9 +727,9 @@ fn test_collections_survive_restart() {
             ef: None,
         })
         .unwrap();
-    assert_eq!(found, vec![point_id]);
-
-    // and it belongs to `products`, not to `default`
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].0, point_id);
+    assert!(found[0].1.abs() < 1e-6);
     assert!(
         manager
             .get("default")

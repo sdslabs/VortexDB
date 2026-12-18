@@ -131,6 +131,8 @@ impl HnswIndex {
             max_layer: index_pack.max_layer,
             points_by_layer: index_pack.points_by_layer,
             entry_point: index_pack.entry_point,
+            ids: Vec::new(),
+            id_of: HashMap::new(),
             nodes: HashMap::new(),
             level_generator: LevelGenerator {
                 level_scale: index_pack.level_scale,
@@ -139,6 +141,9 @@ impl HnswIndex {
 
         // restore nodes hashmap
         for i in index_pack.nodes {
+            let n = hnsw_index_restored.ids.len() as u32;
+            hnsw_index_restored.ids.push(i.id);
+            hnsw_index_restored.id_of.insert(i.id, n);
             hnsw_index_restored.nodes.insert(i.id, i);
         }
 

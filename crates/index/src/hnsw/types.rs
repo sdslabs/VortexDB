@@ -14,6 +14,10 @@ pub struct PointIndexation {
     pub max_layer: usize,
     // Points per layer; each inner Vec holds the PointId(s)
     pub points_by_layer: Vec<Vec<PointId>>,
+    // Dense id n -> PointId
+    pub ids: Vec<PointId>,
+    // PointId -> dense id n
+    pub id_of: HashMap<PointId, u32>,
     // Per-node, per-level neighbor lists (bounded by M/M0)
     pub nodes: HashMap<PointId, Node>,
     // Optional entry point used for searches/insertions

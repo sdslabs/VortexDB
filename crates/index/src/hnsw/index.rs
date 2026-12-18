@@ -68,6 +68,8 @@ impl HnswIndex {
             max_connections_0,
             max_layer,
             points_by_layer: vec![Vec::new(); max_layer],
+            ids: Vec::new(),
+            id_of: HashMap::new(),
             nodes: HashMap::new(),
             entry_point: None,
             level_generator,
@@ -112,6 +114,12 @@ impl VectorIndex for HnswIndex {
         }
 
         let new_id: PointId = vector.id;
+
+        let n = u32::try_from(self.index.ids.len()).map_err(|_| IndexError::HnswError {
+            message: "too many points".to_string(),
+        })?;
+        self.index.ids.push(new_id);
+        self.index.id_of.insert(new_id, n);
 
         let mut query_vec = vector.vector;
         self.normalize_if_cosine(&mut query_vec);
@@ -288,6 +296,8 @@ impl HnswIndex {
             }
         }
         self.index.nodes.clear();
+        self.index.ids.clear();
+        self.index.id_of.clear();
         for layer in &mut self.index.points_by_layer {
             layer.clear();
         }

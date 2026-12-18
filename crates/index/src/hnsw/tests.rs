@@ -1,7 +1,9 @@
 use super::*;
 use crate::flat::index::FlatIndex;
-use crate::{IndexError, VectorIndex};
+use crate::{IndexError, SerializableIndex, VectorIndex};
 use defs::{IndexedVector, Similarity};
+use storage::StorageEngine;
+use storage::in_memory::MemoryStorage;
 use uuid::Uuid;
 
 const ID1: Uuid = Uuid::from_u128(1);
@@ -281,5 +283,74 @@ fn test_dot_matches_simple_loop() {
 
         let got = kernel::dot(&a, &b);
         assert!((got - expected).abs() <= expected * 1e-5, "dim {dim}");
+    }
+}
+
+fn random_vectors(count: usize, dim: usize, seed: u32) -> Vec<Vec<f32>> {
+    let mut state = seed;
+    let mut vectors = Vec::new();
+    for _ in 0..count {
+        let mut v = Vec::new();
+        for _ in 0..dim {
+            state = state.wrapping_mul(1103515245).wrapping_add(12345);
+            v.push((state >> 16) as f32 / 65536.0);
+        }
+        vectors.push(v);
+    }
+    vectors
+}
+
+#[test]
+fn test_search_matches_flat_500_points() {
+    let mut flat = FlatIndex::new();
+    let mut hnsw = HnswIndex::new(Similarity::Euclidean, 16);
+
+    for (i, v) in random_vectors(500, 16, 1).into_iter().enumerate() {
+        let point = IndexedVector {
+            id: Uuid::from_u128(i as u128),
+            vector: v,
+        };
+        flat.insert(point.clone()).unwrap();
+        hnsw.insert(point).unwrap();
+    }
+
+    for q in random_vectors(20, 16, 2) {
+        let flat_res = flat.search(q.clone(), Similarity::Euclidean, 10).unwrap();
+        let hnsw_res = hnsw
+            .search_with_ef(q, Similarity::Euclidean, 10, Some(500))
+            .unwrap();
+
+        let flat_ids: Vec<Uuid> = flat_res.iter().map(|(id, _)| *id).collect();
+        let hnsw_ids: Vec<Uuid> = hnsw_res.iter().map(|(id, _)| *id).collect();
+        assert_eq!(hnsw_ids, flat_ids);
+    }
+}
+
+#[test]
+fn test_same_results_after_snapshot() {
+    let storage = MemoryStorage::new();
+    let mut index = HnswIndex::new(Similarity::Euclidean, 16);
+
+    for (i, v) in random_vectors(200, 16, 3).into_iter().enumerate() {
+        let id = Uuid::from_u128(i as u128);
+        storage.insert_point(id, Some(v.clone()), None).unwrap();
+        index.insert(IndexedVector { id, vector: v }).unwrap();
+    }
+
+    let queries = random_vectors(10, 16, 4);
+    let mut before = Vec::new();
+    for q in &queries {
+        before.push(index.search(q.clone(), Similarity::Euclidean, 5).unwrap());
+    }
+
+    let snapshot = index.snapshot().unwrap();
+    let mut restored = HnswIndex::deserialize(&snapshot).unwrap();
+    restored.populate_vectors(&storage).unwrap();
+
+    for (q, expected) in queries.iter().zip(&before) {
+        let got = restored
+            .search(q.clone(), Similarity::Euclidean, 5)
+            .unwrap();
+        assert_eq!(&got, expected);
     }
 }

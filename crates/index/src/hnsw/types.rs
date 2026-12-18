@@ -19,11 +19,23 @@ pub struct PointIndexation {
     // PointId -> dense id n
     pub id_of: HashMap<PointId, u32>,
     // Per-node, per-level neighbor lists (bounded by M/M0)
-    pub nodes: HashMap<PointId, Node>,
+    pub nodes: Vec<Node>,
     // Optional entry point used for searches/insertions
     pub entry_point: Option<PointId>,
     // Level generator used to sample random levels
     pub level_generator: LevelGenerator,
+}
+
+impl PointIndexation {
+    pub fn node(&self, id: PointId) -> Option<&Node> {
+        let n = *self.id_of.get(&id)?;
+        self.nodes.get(n as usize)
+    }
+
+    pub fn node_mut(&mut self, id: PointId) -> Option<&mut Node> {
+        let n = *self.id_of.get(&id)?;
+        self.nodes.get_mut(n as usize)
+    }
 }
 
 // Node with highest level and per-level neighbor lists

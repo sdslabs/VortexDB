@@ -35,7 +35,7 @@ impl SerializableIndex for HnswIndex {
     fn serialize_topology(&self) -> Result<Vec<u8>, DbError> {
         let mut buffer = Vec::new();
 
-        let nodes: Vec<Node> = self.index.nodes.values().cloned().collect();
+        let nodes: Vec<Node> = self.index.nodes.clone();
         let index_pack = HnswIndexPack {
             max_connections: self.index.max_connections,
             max_connections_0: self.index.max_connections_0,
@@ -133,18 +133,17 @@ impl HnswIndex {
             entry_point: index_pack.entry_point,
             ids: Vec::new(),
             id_of: HashMap::new(),
-            nodes: HashMap::new(),
+            nodes: Vec::new(),
             level_generator: LevelGenerator {
                 level_scale: index_pack.level_scale,
             },
         };
 
-        // restore nodes hashmap
         for i in index_pack.nodes {
             let n = hnsw_index_restored.ids.len() as u32;
             hnsw_index_restored.ids.push(i.id);
             hnsw_index_restored.id_of.insert(i.id, n);
-            hnsw_index_restored.nodes.insert(i.id, i);
+            hnsw_index_restored.nodes.push(i);
         }
 
         let hnsw = HnswIndex {

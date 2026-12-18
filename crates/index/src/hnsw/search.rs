@@ -28,8 +28,7 @@ impl HnswIndex {
             let empty: &[PointId] = &[];
             let neighbors = self
                 .index
-                .nodes
-                .get(&current)
+                .node(current)
                 .and_then(|n| n.neighbors.get(level))
                 .map(|v| v.as_slice())
                 .unwrap_or(empty);
@@ -39,7 +38,7 @@ impl HnswIndex {
                     continue;
                 }
                 // Skip deleted neighbors
-                if let Some(nn) = self.index.nodes.get(&n)
+                if let Some(nn) = self.index.node(n)
                     && nn.deleted
                 {
                     continue;
@@ -78,15 +77,15 @@ impl HnswIndex {
         let mut w_heap: BinaryHeap<(OrdF32, PointId)> = BinaryHeap::new();
 
         // Seed with a non-deleted entry point
-        let seed = match self.index.nodes.get(&ep) {
+        let seed = match self.index.node(ep) {
             Some(n) if !n.deleted && (n.level as usize) >= level => ep,
             _ => self
                 .index
                 .nodes
                 .iter()
-                .filter(|(_, n)| !n.deleted && (n.level as usize) >= level)
-                .max_by(|a, b| a.1.level.cmp(&b.1.level).then_with(|| a.0.cmp(b.0)))
-                .map(|(id, _)| *id)
+                .filter(|n| !n.deleted && (n.level as usize) >= level)
+                .max_by(|a, b| a.level.cmp(&b.level).then_with(|| a.id.cmp(&b.id)))
+                .map(|n| n.id)
                 .unwrap_or(ep),
         };
 
@@ -106,8 +105,7 @@ impl HnswIndex {
             let empty: &[PointId] = &[];
             let neighbors = self
                 .index
-                .nodes
-                .get(&current)
+                .node(current)
                 .and_then(|n| n.neighbors.get(level))
                 .map(|v| v.as_slice())
                 .unwrap_or(empty);
@@ -117,7 +115,7 @@ impl HnswIndex {
                     continue;
                 }
                 // Skip deleted neighbors
-                if let Some(nn) = self.index.nodes.get(&n)
+                if let Some(nn) = self.index.node(n)
                     && nn.deleted
                 {
                     continue;
@@ -207,27 +205,27 @@ impl HnswIndex {
     /// Pick a non-deleted entry point
     pub(super) fn pick_entry(&self) -> Option<PointId> {
         if let Some(ep) = self.index.entry_point
-            && self.index.nodes.get(&ep).is_some_and(|n| !n.deleted)
+            && self.index.node(ep).is_some_and(|n| !n.deleted)
         {
             return Some(ep);
         }
         self.index
             .nodes
             .iter()
-            .filter(|(_, n)| !n.deleted)
-            .max_by(|a, b| a.1.level.cmp(&b.1.level).then_with(|| a.0.cmp(b.0)))
-            .map(|(id, _)| *id)
+            .filter(|n| !n.deleted)
+            .max_by(|a, b| a.level.cmp(&b.level).then_with(|| a.id.cmp(&b.id)))
+            .map(|n| n.id)
     }
 
     /// Ensure `node.neighbors[level]` exists
     fn ensure_level(&mut self, id: PointId, level: usize) {
-        if let Some(node) = self.index.nodes.get(&id)
+        if let Some(node) = self.index.node(id)
             && node.neighbors.len() > level
         {
             return;
         }
 
-        let node = self.index.nodes.get_mut(&id).expect("node must exist");
+        let node = self.index.node_mut(id).expect("node must exist");
         if node.neighbors.len() <= level {
             node.neighbors.resize(level + 1, Vec::new());
         }
@@ -246,7 +244,7 @@ impl HnswIndex {
         self.ensure_level(center, level);
 
         let mut merged: Vec<PointId> = {
-            let center_node = self.index.nodes.get_mut(&center).unwrap();
+            let center_node = self.index.node_mut(center).unwrap();
             std::mem::take(&mut center_node.neighbors[level])
         };
 
@@ -259,7 +257,7 @@ impl HnswIndex {
             if !seen.insert(n) {
                 continue;
             }
-            if let Some(nn) = self.index.nodes.get(&n)
+            if let Some(nn) = self.index.node(n)
                 && nn.deleted
             {
                 continue;
@@ -279,7 +277,7 @@ impl HnswIndex {
         let new_list: Vec<PointId> = scored.into_iter().map(|(nid, _)| nid).collect();
 
         {
-            let center_node = self.index.nodes.get_mut(&center).unwrap();
+            let center_node = self.index.node_mut(center).unwrap();
             center_node.neighbors[level] = new_list;
         }
         Ok(())

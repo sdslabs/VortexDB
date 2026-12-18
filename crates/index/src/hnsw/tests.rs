@@ -43,12 +43,12 @@ fn test_connectivity_level0_after_two_inserts() {
     index.insert(v1).unwrap();
     index.insert(v2).unwrap();
 
-    assert!(index.index.nodes.contains_key(&ID1));
-    assert!(index.index.nodes.contains_key(&ID2));
+    assert!(index.index.id_of.contains_key(&ID1));
+    assert!(index.index.id_of.contains_key(&ID2));
 
     // There should be a base layer (level 0)
-    let n1 = index.index.nodes.get(&ID1).unwrap();
-    let n2 = index.index.nodes.get(&ID2).unwrap();
+    let n1 = index.index.node(ID1).unwrap();
+    let n2 = index.index.node(ID2).unwrap();
     assert!(!n1.neighbors.is_empty());
     assert!(!n2.neighbors.is_empty());
 
@@ -185,7 +185,7 @@ fn test_soft_delete_and_search_skip() {
 
     let existed = index.delete(ID2).unwrap();
     assert!(existed);
-    let n2 = index.index.nodes.get(&ID2).expect("node 2 must exist");
+    let n2 = index.index.node(ID2).expect("node 2 must exist");
     assert!(n2.deleted);
 
     // Search near id=2 should not return 2

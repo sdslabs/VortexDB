@@ -70,7 +70,7 @@ impl HnswIndex {
             points_by_layer: vec![Vec::new(); max_layer],
             ids: Vec::new(),
             id_of: HashMap::new(),
-            nodes: HashMap::new(),
+            nodes: Vec::new(),
             entry_point: None,
             level_generator,
         };
@@ -107,7 +107,7 @@ impl VectorIndex for HnswIndex {
     /// - for each level down to 0: ef-construction, diversity pruning, bidirectional connect with caps
     /// - if l is above current max level, update the entry point
     fn insert(&mut self, vector: IndexedVector) -> Result<()> {
-        if self.index.nodes.contains_key(&vector.id) {
+        if self.index.id_of.contains_key(&vector.id) {
             return Err(IndexError::PointAlreadyExists { id: vector.id });
         }
 
@@ -149,7 +149,7 @@ impl VectorIndex for HnswIndex {
         if self.index.points_by_layer.len() < needed_layers {
             self.index.points_by_layer.resize(needed_layers, Vec::new());
         }
-        self.index.nodes.insert(new_id, node);
+        self.index.nodes.push(node);
         for layer in 0..=l as usize {
             self.index.points_by_layer[layer].push(new_id);
         }
@@ -160,12 +160,7 @@ impl VectorIndex for HnswIndex {
         }
 
         let mut ep = self.index.entry_point.unwrap();
-        let current_max_level = self
-            .index
-            .nodes
-            .get(&ep)
-            .map(|n| n.level as usize)
-            .unwrap_or(0);
+        let current_max_level = self.index.node(ep).map(|n| n.level as usize).unwrap_or(0);
         if current_max_level > (l as usize) {
             for level in ((l as usize + 1)..=current_max_level).rev() {
                 ep = self.greedy_search_layer(ep, level, &query_vec)?;
@@ -198,7 +193,7 @@ impl VectorIndex for HnswIndex {
     /// - traversals skip deleted nodes
     /// - if entry point was deleted, move it to the highest-level non-deleted node (or None)
     fn delete(&mut self, point_id: PointId) -> Result<bool> {
-        if let Some(node) = self.index.nodes.get_mut(&point_id) {
+        if let Some(node) = self.index.node_mut(point_id) {
             if node.deleted {
                 return Ok(false);
             }
@@ -259,8 +254,7 @@ impl VectorIndex for HnswIndex {
         let mut ep = entry;
         let current_max_level = self
             .index
-            .nodes
-            .get(&entry)
+            .node(entry)
             .map(|n| n.level as usize)
             .unwrap_or(0);
         if current_max_level > 0 {
@@ -286,8 +280,8 @@ impl HnswIndex {
             .index
             .nodes
             .iter()
-            .filter(|(_, n)| !n.deleted)
-            .map(|(id, _)| *id)
+            .filter(|n| !n.deleted)
+            .map(|n| n.id)
             .collect();
         let mut points: Vec<IndexedVector> = Vec::with_capacity(ids.len());
         for id in ids {
@@ -320,7 +314,7 @@ impl HnswIndex {
         if total == 0 {
             return 0.0;
         }
-        let deleted = self.index.nodes.values().filter(|n| n.deleted).count();
+        let deleted = self.index.nodes.iter().filter(|n| n.deleted).count();
         deleted as f32 / total as f32
     }
 
@@ -329,7 +323,7 @@ impl HnswIndex {
         let mut alive = 0usize;
         let mut deleted = 0usize;
         let mut hist: std::collections::BTreeMap<u8, usize> = std::collections::BTreeMap::new();
-        for n in self.index.nodes.values() {
+        for n in self.index.nodes.iter() {
             if n.deleted {
                 deleted += 1;
             } else {

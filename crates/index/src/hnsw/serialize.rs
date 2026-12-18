@@ -45,7 +45,12 @@ impl SerializableIndex for HnswIndex {
         let mut buffer = Vec::new();
 
         let mut nodes: Vec<SavedNode> = Vec::with_capacity(self.index.nodes.len());
+        let mut points_by_layer: Vec<Vec<PointId>> = vec![Vec::new(); self.index.max_layer];
         for (n, node) in self.index.nodes.iter().enumerate() {
+            for layer_ids in points_by_layer.iter_mut().take(node.level as usize + 1) {
+                layer_ids.push(self.index.ids[n]);
+            }
+
             let mut neighbors = Vec::new();
             for list in &node.neighbors {
                 let mut ids = Vec::new();
@@ -66,7 +71,7 @@ impl SerializableIndex for HnswIndex {
             max_connections: self.index.max_connections,
             max_connections_0: self.index.max_connections_0,
             max_layer: self.index.max_layer,
-            points_by_layer: self.index.points_by_layer.clone(),
+            points_by_layer,
             nodes,
             entry_point: self.index.entry_point.map(|n| self.index.ids[n as usize]),
             level_scale: self.index.level_generator.level_scale,
@@ -155,7 +160,6 @@ impl HnswIndex {
             max_connections: index_pack.max_connections,
             max_connections_0: index_pack.max_connections_0,
             max_layer: index_pack.max_layer,
-            points_by_layer: index_pack.points_by_layer,
             entry_point: None,
             ids: Vec::new(),
             id_of: HashMap::new(),

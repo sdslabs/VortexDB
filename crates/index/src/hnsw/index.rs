@@ -67,7 +67,6 @@ impl HnswIndex {
             max_connections,
             max_connections_0,
             max_layer,
-            points_by_layer: vec![Vec::new(); max_layer],
             ids: Vec::new(),
             id_of: HashMap::new(),
             nodes: Vec::new(),
@@ -143,14 +142,7 @@ impl VectorIndex for HnswIndex {
             deleted: false,
         };
 
-        let needed_layers = (l as usize) + 1;
-        if self.index.points_by_layer.len() < needed_layers {
-            self.index.points_by_layer.resize(needed_layers, Vec::new());
-        }
         self.index.nodes.push(node);
-        for layer in 0..=l as usize {
-            self.index.points_by_layer[layer].push(new_id);
-        }
 
         if self.index.entry_point.is_none() {
             self.index.entry_point = Some(n);
@@ -293,9 +285,6 @@ impl HnswIndex {
         self.index.nodes.clear();
         self.index.ids.clear();
         self.index.id_of.clear();
-        for layer in &mut self.index.points_by_layer {
-            layer.clear();
-        }
         self.index.entry_point = None;
         self.vectors.clear();
         for iv in points {

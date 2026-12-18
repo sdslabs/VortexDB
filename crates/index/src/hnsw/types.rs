@@ -11,8 +11,6 @@ pub struct PointIndexation {
     pub max_connections_0: usize,
     // Maximum number of layers
     pub max_layer: usize,
-    // Points per layer; each inner Vec holds the PointId(s)
-    pub points_by_layer: Vec<Vec<PointId>>,
     // Dense id n -> PointId
     pub ids: Vec<PointId>,
     // PointId -> dense id n

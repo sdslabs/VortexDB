@@ -24,7 +24,7 @@ fn test_entry_point_after_first_insert() {
     // Entry point should be set to the first inserted id
     assert_eq!(index.index.entry_point, Some(index.index.id_of[&ID1]));
     // Layer 0 should contain the point
-    assert!(index.index.points_by_layer.first().unwrap().contains(&ID1));
+    assert!(index.index.node(index.index.id_of[&ID1]).is_some());
 }
 
 #[test]

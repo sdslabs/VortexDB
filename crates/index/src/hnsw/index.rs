@@ -88,14 +88,13 @@ impl HnswIndex {
     /// Returns a slice of the stored vector for the given PointId.
     /// TODO: integrate this cache with an in-memory store backed by RocksDB; on cache miss,
     /// fetch from storage, populate the cache, and return a stable slice.
-    pub(super) fn get_vec(&self, id: PointId) -> Result<&[f32]> {
-        let Some(&n) = self.index.id_of.get(&id) else {
-            return Err(IndexError::PointNotFound { id });
-        };
+    pub(super) fn get_vec(&self, n: u32) -> Result<&[f32]> {
         let start = n as usize * self.data_dimension;
         self.vectors
             .get(start..start + self.data_dimension)
-            .ok_or(IndexError::PointNotFound { id })
+            .ok_or_else(|| IndexError::PointNotFound {
+                id: self.index.ids[n as usize],
+            })
     }
 }
 
@@ -139,7 +138,6 @@ impl VectorIndex for HnswIndex {
             .sample_level(&mut rng, self.index.max_layer);
 
         let node = Node {
-            id: new_id,
             level: l,
             neighbors: vec![vec![]; (l as usize) + 1],
             deleted: false,
@@ -155,7 +153,7 @@ impl VectorIndex for HnswIndex {
         }
 
         if self.index.entry_point.is_none() {
-            self.index.entry_point = Some(new_id);
+            self.index.entry_point = Some(n);
             return Ok(());
         }
 
@@ -176,13 +174,13 @@ impl VectorIndex for HnswIndex {
                 self.index.max_connections
             };
             let chosen = self.select_neighbors_heuristic(&w, m_level)?;
-            self.connect_bidirectional(new_id, &chosen, level, m_level)?;
+            self.connect_bidirectional(n, &chosen, level, m_level)?;
             if let Some((closest_id, _)) = w.first() {
                 ep = *closest_id;
             }
         }
         if (l as usize) > current_max_level {
-            self.index.entry_point = Some(new_id);
+            self.index.entry_point = Some(n);
         }
 
         Ok(())
@@ -193,12 +191,13 @@ impl VectorIndex for HnswIndex {
     /// - traversals skip deleted nodes
     /// - if entry point was deleted, move it to the highest-level non-deleted node (or None)
     fn delete(&mut self, point_id: PointId) -> Result<bool> {
-        if let Some(node) = self.index.node_mut(point_id) {
+        if let Some(&n) = self.index.id_of.get(&point_id) {
+            let node = &mut self.index.nodes[n as usize];
             if node.deleted {
                 return Ok(false);
             }
             node.deleted = true;
-            if self.index.entry_point == Some(point_id) {
+            if self.index.entry_point == Some(n) {
                 self.index.entry_point = self.pick_entry();
             }
             return Ok(true);
@@ -268,7 +267,12 @@ impl VectorIndex for HnswIndex {
         if matches!(self.similarity, Similarity::Euclidean) {
             w.iter_mut().for_each(|(_, d)| *d = d.sqrt());
         }
-        Ok(w)
+
+        let mut results: Vec<(PointId, f32)> = Vec::with_capacity(w.len());
+        for (n, d) in w {
+            results.push((self.index.ids[n as usize], d));
+        }
+        Ok(results)
     }
 }
 
@@ -276,23 +280,15 @@ impl HnswIndex {
     /// Full rebuild from surviving (non-deleted) vectors currently in-memory.
     /// Gathers all non-deleted vectors from the cache, clears the graph, and reinserts.
     pub fn rebuild_full(&mut self) -> Result<()> {
-        let ids: Vec<PointId> = self
-            .index
-            .nodes
-            .iter()
-            .filter(|n| !n.deleted)
-            .map(|n| n.id)
-            .collect();
-        let mut points: Vec<IndexedVector> = Vec::with_capacity(ids.len());
-        for id in ids {
-            if let Ok(vec) = self.get_vec(id) {
-                points.push(IndexedVector {
-                    id,
-                    vector: vec.to_vec(),
-                });
-            } else {
+        let mut points: Vec<IndexedVector> = Vec::new();
+        for (n, node) in self.index.nodes.iter().enumerate() {
+            if node.deleted {
                 continue;
             }
+            points.push(IndexedVector {
+                id: self.index.ids[n],
+                vector: self.get_vec(n as u32)?.to_vec(),
+            });
         }
         self.index.nodes.clear();
         self.index.ids.clear();

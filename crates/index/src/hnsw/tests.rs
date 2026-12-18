@@ -22,7 +22,7 @@ fn test_entry_point_after_first_insert() {
     assert!(index.insert(v1).is_ok());
 
     // Entry point should be set to the first inserted id
-    assert_eq!(index.index.entry_point, Some(ID1));
+    assert_eq!(index.index.entry_point, Some(index.index.id_of[&ID1]));
     // Layer 0 should contain the point
     assert!(index.index.points_by_layer.first().unwrap().contains(&ID1));
 }
@@ -47,8 +47,10 @@ fn test_connectivity_level0_after_two_inserts() {
     assert!(index.index.id_of.contains_key(&ID2));
 
     // There should be a base layer (level 0)
-    let n1 = index.index.node(ID1).unwrap();
-    let n2 = index.index.node(ID2).unwrap();
+    let id1 = index.index.id_of[&ID1];
+    let id2 = index.index.id_of[&ID2];
+    let n1 = index.index.node(id1).unwrap();
+    let n2 = index.index.node(id2).unwrap();
     assert!(!n1.neighbors.is_empty());
     assert!(!n2.neighbors.is_empty());
 
@@ -59,7 +61,7 @@ fn test_connectivity_level0_after_two_inserts() {
     assert!(!nbrs2_lvl0.is_empty());
 
     // This check is lenient(probabilistic): only asserts that at least one side linked to the other
-    let linked = nbrs1_lvl0.contains(&ID2) || nbrs2_lvl0.contains(&ID1);
+    let linked = nbrs1_lvl0.contains(&id2) || nbrs2_lvl0.contains(&id1);
     assert!(linked);
 }
 
@@ -185,7 +187,10 @@ fn test_soft_delete_and_search_skip() {
 
     let existed = index.delete(ID2).unwrap();
     assert!(existed);
-    let n2 = index.index.node(ID2).expect("node 2 must exist");
+    let n2 = index
+        .index
+        .node(index.index.id_of[&ID2])
+        .expect("node 2 must exist");
     assert!(n2.deleted);
 
     // Search near id=2 should not return 2
@@ -200,7 +205,7 @@ fn test_soft_delete_and_search_skip() {
 
     // If entry point was 2, it should be updated to a non-deleted id
     if let Some(ep) = index.index.entry_point
-        && ep == ID2
+        && ep == index.index.id_of[&ID2]
     {
         panic!("entry point should have been moved off deleted id");
     }

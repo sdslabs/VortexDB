@@ -2,7 +2,6 @@ use std::collections::HashMap;
 
 use defs::PointId;
 use rand::Rng;
-use serde::{Deserialize, Serialize};
 
 // Compact storage for layered points and adjacency used by `HnswIndex`.
 pub struct PointIndexation {
@@ -21,31 +20,28 @@ pub struct PointIndexation {
     // Per-node, per-level neighbor lists (bounded by M/M0)
     pub nodes: Vec<Node>,
     // Optional entry point used for searches/insertions
-    pub entry_point: Option<PointId>,
+    pub entry_point: Option<u32>,
     // Level generator used to sample random levels
     pub level_generator: LevelGenerator,
 }
 
 impl PointIndexation {
-    pub fn node(&self, id: PointId) -> Option<&Node> {
-        let n = *self.id_of.get(&id)?;
+    pub fn node(&self, n: u32) -> Option<&Node> {
         self.nodes.get(n as usize)
     }
 
-    pub fn node_mut(&mut self, id: PointId) -> Option<&mut Node> {
-        let n = *self.id_of.get(&id)?;
+    pub fn node_mut(&mut self, n: u32) -> Option<&mut Node> {
         self.nodes.get_mut(n as usize)
     }
 }
 
 // Node with highest level and per-level neighbor lists
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Clone)]
 pub struct Node {
-    pub id: PointId,
     // Highest level (0-based; level 0 is the base layer)
     pub level: u8,
-    // neighbors[level] -> neighbor PointIds at that level
-    pub neighbors: Vec<Vec<PointId>>,
+    // neighbors[level] -> neighbor dense ids at that level
+    pub neighbors: Vec<Vec<u32>>,
     // Soft-delete flag (skipped by traversals)
     pub deleted: bool,
 }

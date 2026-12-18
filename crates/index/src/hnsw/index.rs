@@ -40,8 +40,8 @@ pub struct HnswIndex {
     pub data_dimension: Dimension,
     // Default query beam width (ef); recommended ef ≥ k at query time
     pub ef: usize,
-    // In-memory vector cache owned by the index
-    pub cache: HashMap<PointId, DenseVector>,
+    // All vectors back to back; point n starts at n * data_dimension
+    pub vectors: Vec<f32>,
     // Fixed metric for this index; used consistently in insert and search
     pub similarity: Similarity,
 }
@@ -80,7 +80,7 @@ impl HnswIndex {
             index,
             data_dimension,
             ef,
-            cache: HashMap::new(),
+            vectors: Vec::new(),
             similarity,
         }
     }
@@ -88,8 +88,14 @@ impl HnswIndex {
     /// Returns a slice of the stored vector for the given PointId.
     /// TODO: integrate this cache with an in-memory store backed by RocksDB; on cache miss,
     /// fetch from storage, populate the cache, and return a stable slice.
-    pub(super) fn get_vec(&self, id: PointId) -> Result<&Vec<f32>> {
-        self.cache.get(&id).ok_or(IndexError::PointNotFound { id })
+    pub(super) fn get_vec(&self, id: PointId) -> Result<&[f32]> {
+        let Some(&n) = self.index.id_of.get(&id) else {
+            return Err(IndexError::PointNotFound { id });
+        };
+        let start = n as usize * self.data_dimension;
+        self.vectors
+            .get(start..start + self.data_dimension)
+            .ok_or(IndexError::PointNotFound { id })
     }
 }
 
@@ -124,7 +130,7 @@ impl VectorIndex for HnswIndex {
         let mut query_vec = vector.vector;
         self.normalize_if_cosine(&mut query_vec);
 
-        self.cache.insert(new_id, query_vec.clone());
+        self.vectors.extend_from_slice(&query_vec);
 
         let mut rng = rand::rng();
         let l: u8 = self
@@ -188,7 +194,7 @@ impl VectorIndex for HnswIndex {
     }
 
     /// Delete a point (soft)
-    /// - mark node as deleted and clear its cached vector
+    /// - mark node as deleted (its vector stays in `vectors`)
     /// - traversals skip deleted nodes
     /// - if entry point was deleted, move it to the highest-level non-deleted node (or None)
     fn delete(&mut self, point_id: PointId) -> Result<bool> {
@@ -197,7 +203,6 @@ impl VectorIndex for HnswIndex {
                 return Ok(false);
             }
             node.deleted = true;
-            self.cache.remove(&point_id);
             if self.index.entry_point == Some(point_id) {
                 self.index.entry_point = self.pick_entry();
             }
@@ -286,10 +291,10 @@ impl HnswIndex {
             .collect();
         let mut points: Vec<IndexedVector> = Vec::with_capacity(ids.len());
         for id in ids {
-            if let Some(vec) = self.cache.get(&id) {
+            if let Ok(vec) = self.get_vec(id) {
                 points.push(IndexedVector {
                     id,
-                    vector: vec.clone(),
+                    vector: vec.to_vec(),
                 });
             } else {
                 continue;
@@ -302,7 +307,7 @@ impl HnswIndex {
             layer.clear();
         }
         self.index.entry_point = None;
-        self.cache.clear();
+        self.vectors.clear();
         for iv in points {
             self.insert(iv)?;
         }

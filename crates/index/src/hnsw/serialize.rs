@@ -81,7 +81,7 @@ impl SerializableIndex for HnswIndex {
 
     fn populate_vectors(&mut self, storage: &dyn StorageEngine) -> Result<(), DbError> {
         // assumes index topology is restored
-        for id in self.index.nodes.keys() {
+        for id in &self.index.ids {
             let vec = storage
                 .get_vector(*id)
                 .map_err(|e| {
@@ -90,7 +90,7 @@ impl SerializableIndex for HnswIndex {
                 .ok_or_else(|| {
                     DbError::SerializationError(format!("Failed to locate vector for id: {id}"))
                 })?;
-            self.cache.insert(*id, vec);
+            self.vectors.extend_from_slice(&vec);
         }
         Ok(())
     }
@@ -151,7 +151,7 @@ impl HnswIndex {
             ef_construction: metadata.ef_construction,
             data_dimension: metadata.data_dimension,
             ef: metadata.ef,
-            cache: HashMap::new(),
+            vectors: Vec::new(),
             similarity: metadata.similarity,
             index: hnsw_index_restored,
         };

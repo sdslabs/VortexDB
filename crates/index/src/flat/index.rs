@@ -1,5 +1,6 @@
 use crate::{IndexError, VectorIndex, distance, payload::CandidateSet};
 use defs::{DenseVector, DistanceOrderedVector, IndexedVector, PointId, Similarity};
+use std::collections::BTreeSet;
 
 pub struct FlatIndex {
     pub index: Vec<IndexedVector>,
@@ -69,5 +70,9 @@ impl VectorIndex for FlatIndex {
             .into_iter()
             .map(|v| (v.point_id.unwrap(), v.distance))
             .collect())
+    }
+
+    fn point_ids(&self) -> BTreeSet<PointId> {
+        self.index.iter().map(|point| point.id).collect()
     }
 }

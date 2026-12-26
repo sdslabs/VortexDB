@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use defs::{DbError, DenseVector, IndexedVector, Magic, PointId, Similarity};
 pub use error::{IndexError, Result};
 
@@ -42,6 +44,8 @@ pub trait VectorIndex: Send + Sync + SerializableIndex {
         }
         Ok(())
     }
+
+    fn point_ids(&self) -> BTreeSet<PointId>;
 }
 
 /// Distance function to get the distance between two vectors (taken from old version)

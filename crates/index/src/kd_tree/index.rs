@@ -5,7 +5,7 @@ use crate::{IndexError, Result, VectorIndex, distance};
 use defs::{DenseVector, IndexedVector, OrdF32, PointId, Similarity};
 use std::{
     cmp::Ordering,
-    collections::{BinaryHeap, HashSet},
+    collections::{BTreeSet, BinaryHeap, HashSet},
     vec,
 };
 use uuid::Uuid;
@@ -471,5 +471,9 @@ impl VectorIndex for KDTree {
         }
 
         Ok(self.search_top_k(query_vector, k, similarity, mask))
+    }
+
+    fn point_ids(&self) -> BTreeSet<PointId> {
+        self.point_ids.iter().copied().collect()
     }
 }

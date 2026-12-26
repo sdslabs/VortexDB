@@ -1,3 +1,5 @@
+use crate::IndexState;
+
 use super::*;
 
 use defs::{ContentType, Metadata};
@@ -169,4 +171,51 @@ fn test_create_and_load_checkpoint() {
 
     assert!(db.contains_point(id1).unwrap());
     assert!(!db.contains_point(id2).unwrap());
+}
+
+#[test]
+fn test_catalog_persists_across_reopen() {
+    let temp_dir = tempdir().unwrap();
+    {
+        let db = RocksDbStorage::new(temp_dir.path()).unwrap();
+        db.save_index_catalog(&[IndexCatalogEntry {
+            field: "age".into(),
+            schema: "integer".into(),
+            state: IndexState::Ready,
+        }])
+        .unwrap();
+    }
+    let db = RocksDbStorage::new(temp_dir.path()).unwrap();
+    let loaded = db.load_index_catalog().unwrap();
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].field, "age");
+    assert_eq!(loaded[0].state, IndexState::Ready);
+}
+
+#[test]
+fn test_metadata_roundtrip_with_large_u64() {
+    let (db, _temp_dir) = create_test_db();
+    let id = Uuid::new_v4();
+    let metadata = meta(json!({"big": u64::MAX, "nested": {"a": [1, 2]}}));
+    db.insert_point(
+        id,
+        Some(vec![1.0]),
+        Some(Payload {
+            content_type: ContentType::Text,
+            content: "x".into(),
+            metadata: metadata.clone(),
+        }),
+    )
+    .unwrap();
+    let got = db.get_payload(id).unwrap().unwrap();
+    assert_eq!(got.metadata, metadata);
+}
+
+#[test]
+fn test_delete_removes_point() {
+    let (db, _temp_dir) = create_test_db();
+    let id = Uuid::new_v4();
+    db.insert_point(id, Some(vec![1.0]), None).unwrap();
+    db.delete_point(id).unwrap();
+    assert!(!db.contains_point(id).unwrap());
 }

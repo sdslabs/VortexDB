@@ -4,8 +4,10 @@ use crate::SerializableIndex;
 use crate::VectorIndex;
 use crate::distance;
 use crate::flat::index::FlatIndex;
+use crate::payload::CandidateSet;
 use defs::{IndexedVector, Similarity};
 
+use std::collections::BTreeSet;
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -591,6 +593,53 @@ fn verify_same_results(
             );
         }
     }
+}
+
+#[test]
+fn test_search_with_mask_matches_bruteforce_filter() {
+    let vectors: Vec<IndexedVector> = (0..8)
+        .map(|i| make_vector(vec![(i as f32) * 0.5, (i % 3) as f32, 0.0]))
+        .collect();
+    let tree = KDTree::build(vectors.clone()).unwrap();
+
+    let keep: BTreeSet<Uuid> = vectors.iter().step_by(2).map(|v| v.id).collect();
+    let mask = CandidateSet::Include(keep.clone());
+    let results = tree
+        .search(
+            vec![1.0, 1.0, 0.0],
+            Similarity::Euclidean,
+            vectors.len(),
+            Some(&mask),
+        )
+        .unwrap();
+    assert!(results.iter().all(|(id, _)| keep.contains(id)));
+    assert_eq!(results.len(), keep.len());
+
+    let drop: BTreeSet<Uuid> = vectors.iter().step_by(2).map(|v| v.id).collect();
+    let mask = CandidateSet::Exclude(drop.clone());
+    let results = tree
+        .search(
+            vec![1.0, 1.0, 0.0],
+            Similarity::Euclidean,
+            vectors.len(),
+            Some(&mask),
+        )
+        .unwrap();
+    assert!(results.iter().all(|(id, _)| !drop.contains(id)));
+}
+
+#[test]
+fn test_point_ids_tracks_tree_members() {
+    let tree = KDTree::build(vec![
+        make_vector(vec![0.0, 0.0, 0.0]),
+        make_vector(vec![1.0, 0.0, 0.0]),
+    ])
+    .unwrap();
+    assert_eq!(tree.point_ids(), tree.point_ids.iter().copied().collect());
+    let mut tree = tree;
+    let id = *tree.point_ids.iter().next().unwrap();
+    tree.delete(id).unwrap();
+    assert!(!tree.point_ids().contains(&id));
 }
 
 #[test]

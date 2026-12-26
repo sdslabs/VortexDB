@@ -159,6 +159,7 @@ message Value {
     Struct struct_value = 5;
     ListValue list_value = 6;
     bool null_value = 7;
+    uint64 uint_value = 8;
   }
 }
 

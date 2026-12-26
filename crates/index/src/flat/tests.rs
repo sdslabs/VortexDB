@@ -1,7 +1,13 @@
+use std::collections::BTreeSet;
+
 use super::index::FlatIndex;
-use crate::{SerializableIndex, VectorIndex};
+use crate::{SerializableIndex, VectorIndex, payload::CandidateSet};
 use defs::{IndexedVector, Similarity};
 use uuid::Uuid;
+
+fn id_set(ids: &[Uuid]) -> BTreeSet<Uuid> {
+    ids.iter().copied().collect()
+}
 
 #[test]
 fn test_flat_index_new() {
@@ -268,4 +274,104 @@ fn test_serialize_and_deserialize_topo() {
     assert!(idx.index.iter().any(|v| v.id == id3));
     assert!(idx.index.iter().any(|v| v.id == id3));
     assert!(idx.index.iter().any(|v| v.id == id4));
+}
+
+#[test]
+fn test_search_mask_include_and_exclude() {
+    let mut index = FlatIndex::new();
+    let (id1, id2, id3) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    index
+        .insert(IndexedVector {
+            id: id1,
+            vector: vec![1.0, 0.0],
+        })
+        .unwrap();
+    index
+        .insert(IndexedVector {
+            id: id2,
+            vector: vec![0.0, 1.0],
+        })
+        .unwrap();
+    index
+        .insert(IndexedVector {
+            id: id3,
+            vector: vec![0.0, 0.0],
+        })
+        .unwrap();
+
+    let include = CandidateSet::Include(id_set(&[id1, id3]));
+    let res: Vec<Uuid> = index
+        .search(vec![1.0, 0.5], Similarity::Euclidean, 10, Some(&include))
+        .unwrap()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(res.len(), 2);
+    assert!(res.contains(&id1) && res.contains(&id3) && !res.contains(&id2));
+
+    let exclude = CandidateSet::Exclude(id_set(&[id2]));
+    let res: Vec<Uuid> = index
+        .search(vec![1.0, 0.5], Similarity::Euclidean, 10, Some(&exclude))
+        .unwrap()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(res.len(), 2);
+    assert!(!res.contains(&id2));
+}
+
+#[test]
+fn test_search_mask_empty_include_and_none_equivalence() {
+    let mut index = FlatIndex::new();
+    let (id1, id2) = (Uuid::new_v4(), Uuid::new_v4());
+    index
+        .insert(IndexedVector {
+            id: id1,
+            vector: vec![1.0, 0.0],
+        })
+        .unwrap();
+    index
+        .insert(IndexedVector {
+            id: id2,
+            vector: vec![0.0, 1.0],
+        })
+        .unwrap();
+
+    let none = index
+        .search(vec![1.0, 0.0], Similarity::Euclidean, 2, None)
+        .unwrap();
+    let excluded = index
+        .search(
+            vec![1.0, 0.0],
+            Similarity::Euclidean,
+            2,
+            Some(&CandidateSet::Exclude(BTreeSet::new())),
+        )
+        .unwrap();
+    assert_eq!(none, excluded);
+
+    let empty = index
+        .search(
+            vec![1.0, 0.0],
+            Similarity::Euclidean,
+            2,
+            Some(&CandidateSet::Include(BTreeSet::new())),
+        )
+        .unwrap();
+    assert!(empty.is_empty());
+}
+
+#[test]
+fn test_point_ids_tracks_insert_and_delete() {
+    let mut index = FlatIndex::new();
+    let id = Uuid::new_v4();
+    index
+        .insert(IndexedVector {
+            id,
+            vector: vec![1.0],
+        })
+        .unwrap();
+    assert_eq!(index.point_ids(), id_set(&[id]));
+    index.delete(id).unwrap();
+    assert!(index.point_ids().is_empty());
 }

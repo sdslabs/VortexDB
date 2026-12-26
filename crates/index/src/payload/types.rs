@@ -29,7 +29,13 @@ impl FieldType {
                 Some(i) => Some(IndexKey::Int(i)),
                 None => n.as_u64().map(IndexKey::Uint),
             },
-            (Self::Float, Json::Number(n)) => n.as_f64().map(|f| IndexKey::Float(FloatKey(f))),
+            (Self::Float, Json::Number(n)) => {
+                if n.is_f64() {
+                    n.as_f64().map(|f| IndexKey::Float(FloatKey(f)))
+                } else {
+                    None
+                }
+            }
             _ => None,
         }
     }

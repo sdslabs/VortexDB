@@ -10,6 +10,7 @@ pub fn value_to_json(v: pbuf::Value) -> Result<Json, String> {
         None | Some(Kind::NullValue(_)) => Json::Null,
         Some(Kind::BoolValue(b)) => Json::Bool(b),
         Some(Kind::IntegerValue(i)) => Json::Number(i.into()),
+        Some(Kind::UintValue(u)) => Json::Number(u.into()),
         Some(Kind::DoubleValue(d)) => Json::Number(
             serde_json::Number::from_f64(d)
                 .ok_or_else(|| "non-finite double cannot be represented as JSON".to_string())?,
@@ -95,30 +96,40 @@ fn filter_list_from_proto(l: pbuf::FilterList) -> Result<Vec<Filter>, String> {
     Ok(filters)
 }
 
-pub fn json_to_value(v: &Json) -> pbuf::Value {
+pub fn json_to_value(v: &Json) -> Result<pbuf::Value, String> {
     use pbuf::value::Kind;
     let kind = match v {
         Json::Null => Kind::NullValue(false),
         Json::Bool(b) => Kind::BoolValue(*b),
-        Json::Number(n) if n.is_f64() => Kind::DoubleValue(n.as_f64().unwrap_or(f64::NAN)),
-        Json::Number(n) => match n.as_i64() {
-            Some(i) => Kind::IntegerValue(i),
-            None => Kind::DoubleValue(n.as_f64().unwrap_or(f64::NAN)),
-        },
+        Json::Number(n) if n.is_f64() => {
+            let f = n
+                .as_f64()
+                .ok_or_else(|| format!("number cannot be represented as f64: {n}"))?;
+            Kind::DoubleValue(f)
+        }
+        Json::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Kind::IntegerValue(i)
+            } else if let Some(u) = n.as_u64() {
+                Kind::UintValue(u)
+            } else {
+                return Err(format!("number cannot be represented: {n}"));
+            }
+        }
         Json::String(s) => Kind::StringValue(s.clone()),
         Json::Array(a) => Kind::ListValue(pbuf::ListValue {
-            values: a.iter().map(json_to_value).collect(),
+            values: a.iter().map(json_to_value).collect::<Result<Vec<_>, _>>()?,
         }),
         Json::Object(o) => Kind::StructValue(pbuf::Struct {
-            fields: json_map_to_proto(o),
+            fields: json_map_to_proto(o)?,
         }),
     };
-    pbuf::Value { kind: Some(kind) }
+    Ok(pbuf::Value { kind: Some(kind) })
 }
 
-pub fn json_map_to_proto(m: &Map<String, Json>) -> HashMap<String, pbuf::Value> {
+pub fn json_map_to_proto(m: &Map<String, Json>) -> Result<HashMap<String, pbuf::Value>, String> {
     m.iter()
-        .map(|(k, v)| (k.clone(), json_to_value(v)))
+        .map(|(k, v)| Ok((k.clone(), json_to_value(v)?)))
         .collect()
 }
 

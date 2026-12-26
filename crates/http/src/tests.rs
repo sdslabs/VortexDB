@@ -170,3 +170,96 @@ async fn readonly_key_can_read_but_not_write() {
         .await
         .assert_status(StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn index_routes_create_list_drop() {
+    let server = test_server();
+
+    let created = server
+        .post("/index")
+        .add_header("api-key", API_KEY)
+        .json(&json!({"field_name": "age", "field_schema": "Integer"}))
+        .await;
+    created.assert_status(StatusCode::CREATED);
+
+    let listed = server.get("/index").add_header("api-key", API_KEY).await;
+    listed.assert_status_ok();
+    let body: serde_json::Value = listed.json();
+    assert_eq!(body, json!(["age"]));
+
+    let dup = server
+        .post("/index")
+        .add_header("api-key", API_KEY)
+        .json(&json!({"field_name": "age", "field_schema": "Integer"}))
+        .await;
+    dup.assert_status(StatusCode::CONFLICT);
+
+    let bad_schema = server
+        .post("/index")
+        .add_header("api-key", API_KEY)
+        .json(&json!({"field_name": "x", "field_schema": "nope"}))
+        .await;
+    bad_schema.assert_status(StatusCode::BAD_REQUEST);
+
+    let dropped = server
+        .delete("/index/age")
+        .add_header("api-key", API_KEY)
+        .await;
+    dropped.assert_status(StatusCode::NO_CONTENT);
+
+    let dropped_again = server
+        .delete("/index/age")
+        .add_header("api-key", API_KEY)
+        .await;
+    dropped_again.assert_status(StatusCode::NOT_FOUND);
+
+    server
+        .get("/index")
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    server
+        .post("/index")
+        .json(&json!({"field_name": "x", "field_schema": "Integer"}))
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn search_filter_and_scores_via_http() {
+    let server = test_server();
+
+    for (a, vec) in [(10, json!([1.0, 0.0, 0.0])), (20, json!([0.0, 1.0, 0.0]))] {
+        let resp = server
+            .post("/points")
+            .add_header("api-key", API_KEY)
+            .json(&json!({
+                "vector": vec,
+                "payload": {"content_type": "Text", "content": "p", "metadata": {"a": a}}
+            }))
+            .await;
+        resp.assert_status(StatusCode::CREATED);
+    }
+
+    server
+        .post("/index")
+        .add_header("api-key", API_KEY)
+        .json(&json!({"field_name": "a", "field_schema": "integer"}))
+        .await
+        .assert_status(StatusCode::CREATED);
+
+    let resp = server
+        .post("/points/search")
+        .add_header("api-key", API_KEY)
+        .json(&json!({
+            "vector": [1.0, 0.0, 0.0],
+            "similarity": "Euclidean",
+            "limit": 5,
+            "filter": {"Condition": {"key": "a", "op": "Eq", "value": 20}},
+            "filter_mode": "Pre"
+        }))
+        .await;
+    resp.assert_status_ok();
+    let body: serde_json::Value = resp.json();
+    assert_eq!(body["results"].as_array().unwrap().len(), 1);
+    assert_eq!(body["scores"].as_array().unwrap().len(), 1);
+}

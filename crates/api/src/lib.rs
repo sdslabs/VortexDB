@@ -107,22 +107,43 @@ impl VectorDb {
                 });
             }
 
+            let previous = if self.storage.contains_point(id)? {
+                self.get(id)?
+            } else {
+                None
+            };
+            let old_metadata = previous
+                .as_ref()
+                .and_then(|p| p.payload.as_ref())
+                .map(|p| p.metadata.clone());
+            let had_vector = previous.as_ref().is_some_and(|p| p.vector.is_some());
+
             let metadata = payload.as_ref().map(|p| p.metadata.clone());
             self.storage.insert_point(id, vector.clone(), payload)?;
 
-            if let Some(metadata) = metadata {
+            {
                 let mut payload_indexes = self
                     .payload_indexes
                     .write()
                     .map_err(|_| ApiError::LockError)?;
-                payload_indexes.insert(id, &metadata);
-            }
-            if let Some(v) = vector {
-                let indexed = IndexedVector { id, vector: v };
-                let mut index = self.index.write().map_err(|_| ApiError::LockError)?;
-                index.insert(indexed)?;
+                if let Some(old) = &old_metadata {
+                    payload_indexes.delete(id, old);
+                }
+                if let Some(new) = &metadata {
+                    payload_indexes.insert(id, new);
+                }
             }
 
+            {
+                let mut index = self.index.write().map_err(|_| ApiError::LockError)?;
+                if had_vector {
+                    index.delete(id)?;
+                }
+                if let Some(v) = vector {
+                    let indexed = IndexedVector { id, vector: v };
+                    index.insert(indexed)?;
+                }
+            }
             ids.push(id);
         }
 
@@ -254,7 +275,15 @@ impl VectorDb {
 
         let candidates = match candidates {
             Some(CandidateSet::Include(ids)) => ids,
-            Some(CandidateSet::Exclude(_)) | None => return self.search_post(query), //fix this need a universal set
+            Some(excluded) => {
+                let universe = {
+                    let index = self.index.read().map_err(|_| ApiError::LockError)?;
+                    index.point_ids()
+                };
+                excluded.into_include(&universe)
+            }
+
+            None => return self.search_post(query),
         };
 
         self.score_candidates(&query, &candidates)
@@ -491,6 +520,7 @@ impl VectorDb {
             .map(|index| index.total_nodes()))
     }
 
+    // not used currently, was used before not now
     pub fn filter_candidates(&self, filter: &Filter) -> Result<Option<BTreeSet<PointId>>> {
         use index::payload::CandidateSet;
 

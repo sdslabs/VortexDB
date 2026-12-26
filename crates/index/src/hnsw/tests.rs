@@ -1,5 +1,8 @@
+use std::collections::BTreeSet;
+
 use super::*;
 use crate::flat::index::FlatIndex;
+use crate::payload::CandidateSet;
 use crate::{IndexError, VectorIndex};
 use defs::{IndexedVector, Similarity};
 use uuid::Uuid;
@@ -206,6 +209,67 @@ fn test_soft_delete_and_search_skip() {
     {
         panic!("entry point should have been moved off deleted id");
     }
+}
+
+#[test]
+fn test_search_with_masks() {
+    let mut index = HnswIndex::new(Similarity::Euclidean, 2);
+    let (a, b, c, d) = (
+        Uuid::from_u128(10),
+        Uuid::from_u128(11),
+        Uuid::from_u128(12),
+        Uuid::from_u128(13),
+    );
+    for (id, v) in [
+        (a, vec![0.0, 0.0]),
+        (b, vec![1.0, 0.0]),
+        (c, vec![2.0, 0.0]),
+        (d, vec![3.0, 0.0]),
+    ] {
+        index.insert(IndexedVector { id, vector: v }).unwrap();
+    }
+
+    let include = CandidateSet::Include(BTreeSet::from([a, c]));
+    let res: Vec<Uuid> = index
+        .search(vec![0.0, 0.0], Similarity::Euclidean, 10, Some(&include))
+        .unwrap()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert!(res.contains(&a) && res.contains(&c));
+    assert!(!res.contains(&b) && !res.contains(&d));
+
+    let exclude = CandidateSet::Exclude(BTreeSet::from([a, b]));
+    let res: Vec<Uuid> = index
+        .search(vec![0.0, 0.0], Similarity::Euclidean, 10, Some(&exclude))
+        .unwrap()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert!(res.contains(&c) && res.contains(&d));
+    assert!(!res.contains(&a) && !res.contains(&b));
+}
+
+#[test]
+fn test_point_ids_excludes_deleted() {
+    let mut index = HnswIndex::new(Similarity::Euclidean, 2);
+    let (a, b) = (Uuid::from_u128(20), Uuid::from_u128(21));
+    index
+        .insert(IndexedVector {
+            id: a,
+            vector: vec![0.0, 0.0],
+        })
+        .unwrap();
+    index
+        .insert(IndexedVector {
+            id: b,
+            vector: vec![1.0, 0.0],
+        })
+        .unwrap();
+    index.delete(a).unwrap();
+    let ids = index.point_ids();
+    assert!(!ids.contains(&a));
+    assert!(ids.contains(&b));
 }
 
 #[test]

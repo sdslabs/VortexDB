@@ -254,10 +254,52 @@ fn resolve_path<'a>(metadata: &'a Metadata, key: &str) -> Option<&'a serde_json:
     Some(cur)
 }
 
+fn number_cmp(a: &serde_json::Number, b: &serde_json::Number) -> Option<Ordering> {
+    match (a.is_f64(), b.is_f64()) {
+        (true, true) => a.as_f64()?.partial_cmp(&b.as_f64()?),
+
+        (true, false) | (false, true) => None,
+
+        (false, false) => {
+            if let (Some(x), Some(y)) = (a.as_i64(), b.as_i64()) {
+                return Some(x.cmp(&y));
+            }
+            if let (Some(x), Some(y)) = (a.as_u64(), b.as_u64()) {
+                return Some(x.cmp(&y));
+            }
+            if let (Some(x), Some(y)) = (a.as_i64(), b.as_u64()) {
+                return Some(if x < 0 {
+                    Ordering::Less
+                } else {
+                    (x as u64).cmp(&y)
+                });
+            }
+            if let (Some(x), Some(y)) = (a.as_u64(), b.as_i64()) {
+                return Some(if y < 0 {
+                    Ordering::Greater
+                } else {
+                    x.cmp(&(y as u64))
+                });
+            }
+            None
+        }
+    }
+}
+
+fn comparable(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    match (a, b) {
+        (serde_json::Value::Number(x), serde_json::Value::Number(y)) => x.is_f64() == y.is_f64(),
+        (serde_json::Value::Array(items), _) => items.iter().any(|item| comparable(item, b)),
+        (serde_json::Value::String(_), serde_json::Value::String(_)) => true,
+        (serde_json::Value::Bool(_), serde_json::Value::Bool(_)) => true,
+        _ => false,
+    }
+}
+
 fn value_eq(a: &serde_json::Value, b: &serde_json::Value) -> bool {
     match (a, b) {
         (serde_json::Value::Number(x), serde_json::Value::Number(y)) => {
-            matches!((x.as_f64(), y.as_f64()), (Some(x), Some(y)) if x == y)
+            number_cmp(x, y) == Some(Ordering::Equal)
         }
         _ => a == b,
     }
@@ -285,9 +327,7 @@ fn ordered_cmp_arr(stored: &serde_json::Value, wanted: &serde_json::Value, op: &
 
 fn ordered_cmp(a: &serde_json::Value, b: &serde_json::Value) -> Option<Ordering> {
     match (a, b) {
-        (serde_json::Value::Number(x), serde_json::Value::Number(y)) => {
-            x.as_f64()?.partial_cmp(&y.as_f64()?)
-        }
+        (serde_json::Value::Number(x), serde_json::Value::Number(y)) => number_cmp(x, y),
         (serde_json::Value::String(x), serde_json::Value::String(y)) => Some(x.cmp(y)),
         (serde_json::Value::Bool(x), serde_json::Value::Bool(y)) => Some(x.cmp(y)),
         _ => None,
@@ -297,7 +337,7 @@ fn ordered_cmp(a: &serde_json::Value, b: &serde_json::Value) -> Option<Ordering>
 fn compare_op(op: &FilterOp, a: &serde_json::Value, b: &serde_json::Value) -> bool {
     match op {
         FilterOp::Eq => value_eq_arr(a, b),
-        FilterOp::Neq => !value_eq_arr(a, b),
+        FilterOp::Neq => comparable(a, b) && !value_eq_arr(a, b),
         FilterOp::Lt | FilterOp::Leq | FilterOp::Gt | FilterOp::Gteq => ordered_cmp_arr(a, b, op),
         FilterOp::In => {
             matches!(b, serde_json::Value::Array(xs) if xs.iter().any(|i| value_eq_arr(a, i)))

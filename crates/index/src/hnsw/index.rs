@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use defs::{DenseVector, Dimension, IndexedVector, PointId, Similarity};
 
@@ -265,6 +265,15 @@ impl VectorIndex for HnswIndex {
             w.iter_mut().for_each(|(_, d)| *d = d.sqrt());
         }
         Ok(w)
+    }
+
+    fn point_ids(&self) -> BTreeSet<PointId> {
+        self.index
+            .nodes
+            .iter()
+            .filter(|(_, node)| !node.deleted)
+            .map(|(id, _)| *id)
+            .collect()
     }
 }
 

@@ -94,16 +94,18 @@ impl VectorDb for VectorDBService {
 
         // return error if not found
         let point = point_opt.ok_or(Status::not_found(format!("point not found: {}", point_id)))?;
-
-        let payload = point.payload.map(|p| vectordb::Payload {
-            content_type: match p.content_type {
-                defs::ContentType::Text => ContentType::Text as i32,
-                defs::ContentType::Image => ContentType::Image as i32,
-            },
-            content: p.content,
-            metadata: crate::convertor::json_map_to_proto(&p.metadata),
-        });
-
+        let payload = match point.payload {
+            Some(p) => Some(vectordb::Payload {
+                content_type: match p.content_type {
+                    defs::ContentType::Text => ContentType::Text as i32,
+                    defs::ContentType::Image => ContentType::Image as i32,
+                },
+                content: p.content,
+                metadata: crate::convertor::json_map_to_proto(&p.metadata)
+                    .map_err(Status::internal)?,
+            }),
+            None => None,
+        };
         Ok(Response::new(Point {
             id: Some(PointId {
                 id: Some(Uuid {
@@ -205,27 +207,36 @@ impl VectorDb for VectorDBService {
     ) -> Result<tonic::Response<InsertVectorsBatchResponse>, tonic::Status> {
         interceptors::require_write_role(&request)?;
         let req = request.into_inner();
-        let mut ids = Vec::with_capacity(req.vectors.len());
+        let mut prepared = Vec::with_capacity(req.vectors.len());
 
         for vec in req.vectors {
-            let payload = vec.payload.map(|p| defs::Payload {
-                content_type: match ContentType::try_from(p.content_type)
-                    .unwrap_or(ContentType::Text)
-                {
-                    ContentType::Text => defs::ContentType::Text,
-                    ContentType::Image => defs::ContentType::Image,
-                },
-                content: p.content,
-                metadata: crate::convertor::proto_map_to_json(p.metadata).unwrap_or_default(),
-            });
+            let dense_vector = vec
+                .vector
+                .ok_or_else(|| Status::invalid_argument("dense_vector is empty"))?;
 
+            let payload = match vec.payload {
+                Some(p) => Some(defs::Payload {
+                    content_type: match ContentType::try_from(p.content_type)
+                        .unwrap_or(ContentType::Text)
+                    {
+                        ContentType::Text => defs::ContentType::Text,
+                        ContentType::Image => defs::ContentType::Image,
+                    },
+                    content: p.content,
+                    metadata: crate::convertor::proto_map_to_json(p.metadata)
+                        .map_err(Status::invalid_argument)?,
+                }),
+                None => None,
+            };
+
+            prepared.push((dense_vector.values, payload.unwrap_or_default()));
+        }
+        let mut ids = Vec::with_capacity(prepared.len());
+        for (vector, payload) in prepared {
             let id = self
                 .vector_db
-                .insert(
-                    vec.vector.unwrap_or_default().values,
-                    payload.unwrap_or_default(),
-                )
-                .map_err(|e| tonic::Status::internal(e.to_string()))?;
+                .insert(vector, payload)
+                .map_err(|e| Status::from(crate::error::GrpcError::from(e)))?;
 
             ids.push(PointId {
                 id: Some(Uuid {

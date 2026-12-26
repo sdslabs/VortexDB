@@ -1,3 +1,5 @@
+use crate::IndexState;
+
 use super::*;
 
 use defs::{ContentType, Metadata};
@@ -234,4 +236,58 @@ fn test_restore_rejects_invalid_checkpoint_magic() {
 
     let error = storage.restore_checkpoint(&checkpoint).unwrap_err();
     assert!(matches!(error, StorageError::InMemoryCheckpoint { .. }));
+}
+
+#[test]
+fn test_index_catalog_roundtrip() {
+    let storage = create_test_storage();
+    assert!(storage.load_index_catalog().unwrap().is_empty());
+    let entries = vec![
+        IndexCatalogEntry {
+            field: "age".into(),
+            schema: "integer".into(),
+            state: IndexState::Building,
+        },
+        IndexCatalogEntry {
+            field: "name".into(),
+            schema: "keyword".into(),
+            state: IndexState::Ready,
+        },
+    ];
+    storage.save_index_catalog(&entries).unwrap();
+    let loaded = storage.load_index_catalog().unwrap();
+    assert_eq!(loaded.len(), 2);
+    assert_eq!(loaded[0].field, "age");
+    assert_eq!(loaded[0].schema, "integer");
+    assert_eq!(loaded[0].state, IndexState::Building);
+    assert_eq!(loaded[1].state, IndexState::Ready);
+}
+
+#[test]
+fn test_checkpoint_restores_metadata_and_catalog() {
+    let storage = create_test_storage();
+    let id = Uuid::new_v4();
+    storage
+        .insert_point(
+            id,
+            Some(vec![1.0]),
+            Some(test_payload("p", meta(json!({"age": 9})))),
+        )
+        .unwrap();
+    storage
+        .save_index_catalog(&[IndexCatalogEntry {
+            field: "age".into(),
+            schema: "integer".into(),
+            state: IndexState::Ready,
+        }])
+        .unwrap();
+
+    let temp = tempdir().unwrap();
+    let checkpoint = storage.checkpoint_at(temp.path()).unwrap();
+    let mut restored = create_test_storage();
+    restored.restore_checkpoint(&checkpoint).unwrap();
+
+    assert_eq!(restored.load_index_catalog().unwrap().len(), 1);
+    let p = restored.get_payload(id).unwrap().unwrap();
+    assert_eq!(p.metadata.get("age"), Some(&json!(9)));
 }

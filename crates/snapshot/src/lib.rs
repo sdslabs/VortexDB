@@ -33,7 +33,11 @@ use tar::Archive;
 use tempfile::tempdir;
 use uuid::Uuid;
 
-type VectorDbRestore = (Arc<dyn StorageEngine>, Arc<RwLock<dyn VectorIndex>>, usize);
+pub type VectorDbRestore = (
+    Arc<dyn StorageEngine>,
+    Arc<RwLock<dyn VectorIndex>>,
+    Manifest,
+);
 
 pub struct Snapshot {
     pub id: Uuid,
@@ -214,7 +218,7 @@ impl Snapshot {
         let id = manifest.id;
         let index_metadata_path = temp_dir.join(util::metadata_filename(&id));
         let topology_path = temp_dir.join(util::topology_filename(&id));
-        let storage_checkpoint_path = temp_dir.join(manifest.storage_checkpoint_filename);
+        let storage_checkpoint_path = temp_dir.join(&manifest.storage_checkpoint_filename);
 
         if !index_metadata_path.exists()
             || !topology_path.exists()
@@ -296,6 +300,6 @@ impl Snapshot {
             .map_err(|_| DbError::LockError)?
             .populate_vectors(&*storage_engine)?;
 
-        Ok((storage_engine.into(), vector_index, manifest.dimensions))
+        Ok((storage_engine.into(), vector_index, manifest))
     }
 }

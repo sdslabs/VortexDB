@@ -248,9 +248,9 @@ impl DbRestoreConfig {
 
 pub fn restore_from_snapshot(config: &DbRestoreConfig) -> Result<VectorDb, DbError> {
     // restore the index from the snapshot
-    let (storage_engine, index, dimensions) =
+    let (storage_engine, index, manifest) =
         Snapshot::load(&config.snapshot_path, &config.data_path)?;
-    Ok(VectorDb::_new(storage_engine, index, dimensions))
+    Ok(VectorDb::_new(storage_engine, index, manifest.dimensions))
 }
 
 pub fn init_api(config: DbConfig) -> Result<VectorDb> {

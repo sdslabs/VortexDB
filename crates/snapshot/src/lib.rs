@@ -21,6 +21,7 @@ use index::{
 use semver::Version;
 use serde::Deserialize;
 use std::{
+    ffi::OsStr,
     fs::File,
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
@@ -312,5 +313,39 @@ impl Snapshot {
             .populate_vectors(&*storage_engine)?;
 
         Ok((storage_engine.into(), vector_index, manifest))
+    }
+
+    // read the manifest out of snapshot archive
+    pub fn manifest(path: &Path) -> Result<Manifest, DbError> {
+        let tar_gz = File::open(path)
+            .map_err(|e| DbError::SnapshotError(format!("Couldn't open snapshot: {}", e)))?;
+        let mut archive = Archive::new(GzDecoder::new(tar_gz));
+
+        let entries = archive.entries().map_err(|e| {
+            DbError::SnapshotError(format!("Couldn't read snapshot archive: {}", e))
+        })?;
+
+        for entry in entries {
+            let entry = entry.map_err(|e| {
+                DbError::SnapshotError(format!("Couldn't read snapshot entry: {}", e))
+            })?;
+
+            let is_manifest = match entry.path() {
+                Ok(entry_path) => entry_path
+                    .file_name()
+                    .map(|name| name == OsStr::new(MANIFEST_FILE))
+                    .unwrap_or(false),
+                Err(_) => false,
+            };
+
+            if is_manifest {
+                return serde_json::from_reader(entry)
+                    .map_err(|e| DbError::SnapshotError(format!("Couldn't load manifest: {}", e)));
+            }
+        }
+
+        Err(DbError::SnapshotError(
+            "Manifest file not found".to_string(),
+        ))
     }
 }

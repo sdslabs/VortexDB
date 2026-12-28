@@ -19,6 +19,7 @@ use index::{
     kd_tree::index::KDTree,
 };
 use semver::Version;
+use serde::Deserialize;
 use std::{
     fs::File,
     path::{Path, PathBuf},
@@ -198,14 +199,24 @@ impl Snapshot {
             ));
         }
 
-        let manifest = Manifest::load(&manifest_path)
+        let manifest_contents = std::fs::read_to_string(&manifest_path)
+            .map_err(|e| DbError::SnapshotError(format!("Couldn't read manifest: {}", e)))?;
+
+        #[derive(Deserialize)]
+        struct ManifestVersion {
+            sem_ver: String,
+        }
+        let manifest_version: ManifestVersion = serde_json::from_str(&manifest_contents)
             .map_err(|e| DbError::SnapshotError(format!("Couldn't load manifest: {}", e)))?;
 
-        if manifest.sem_ver != SNAPSHOT_PARSER_VER.to_string() {
+        if manifest_version.sem_ver != SNAPSHOT_PARSER_VER.to_string() {
             return Err(DbError::SnapshotError(
                 "Incompatible snapshot version".to_string(),
             ));
         }
+
+        let manifest: Manifest = serde_json::from_str(&manifest_contents)
+            .map_err(|e| DbError::SnapshotError(format!("Couldn't load manifest: {}", e)))?;
 
         let mut storage_engine: Box<dyn StorageEngine> = match manifest.storage_type {
             StorageType::InMemory => Box::new(MemoryStorage::new()),

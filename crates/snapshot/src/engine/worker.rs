@@ -116,7 +116,7 @@ impl SnapshotEngine {
         interval: Duration,
         last_k: usize,
         worker_running: Arc<Mutex<bool>>,
-        mut db: Arc<Mutex<dyn SnapshottableDb>>,
+        db: Arc<dyn SnapshottableDb>,
         mut registry: Arc<Mutex<dyn SnapshotRegistry>>,
         worker_cv: Arc<Condvar>,
         mut snapshot_queue: Arc<Mutex<VecDeque<Metadata>>>,
@@ -130,7 +130,12 @@ impl SnapshotEngine {
                 }
             }
 
-            Self::take_snapshot(&mut db, &mut registry, &mut snapshot_queue, last_k)?;
+            Self::take_snapshot(
+                &db,
+                &mut registry,
+                &mut snapshot_queue,
+                last_k,
+            )?;
 
             let worker_running = worker_running.lock().map_err(|_| DbError::LockError)?;
             let _ = worker_cv

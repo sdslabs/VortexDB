@@ -1,3 +1,4 @@
+use defs::Similarity;
 use index::IndexType;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -24,6 +25,8 @@ pub struct Manifest {
     pub storage_type: StorageType,
     pub dimensions: usize,
     pub storage_checkpoint_filename: String,
+    pub collection: String,
+    pub similarity: Similarity,
 }
 
 impl Manifest {

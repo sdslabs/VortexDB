@@ -194,7 +194,12 @@ impl VectorDb {
 }
 
 impl SnapshottableDb for VectorDb {
-    fn create_snapshot(&self, dir_path: &Path) -> Result<PathBuf, DbError> {
+    fn create_snapshot(
+        &self,
+        dir_path: &Path,
+        collection: &str,
+        similarity: Similarity,
+    ) -> Result<PathBuf, DbError> {
         if !dir_path.is_dir() {
             return Err(DbError::SnapshotError(format!(
                 "Invalid path: {}",
@@ -213,7 +218,13 @@ impl SnapshottableDb for VectorDb {
             DbError::StorageCheckpointError(format!("Could not create storage checkpoint: {e}"))
         })?;
 
-        let snapshot = Snapshot::new(index_snapshot, storage_checkpoint, self.dimension)?;
+        let snapshot = Snapshot::new(
+            index_snapshot,
+            storage_checkpoint,
+            self.dimension,
+            collection.to_string(),
+            similarity,
+        )?;
         let snapshot_path = snapshot.save(dir_path)?;
 
         Ok(snapshot_path)

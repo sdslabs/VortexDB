@@ -12,7 +12,7 @@ use crate::{
 };
 
 use chrono::{DateTime, Local};
-use defs::DbError;
+use defs::{DbError, Similarity};
 use flate2::read::GzDecoder;
 use index::{
     IndexSnapshot, IndexType, VectorIndex, flat::index::FlatIndex, hnsw::HnswIndex,
@@ -48,6 +48,8 @@ pub struct Snapshot {
     pub index_snapshot: IndexSnapshot,
     pub storage_snapshot: StorageCheckpoint,
     pub dimensions: usize,
+    pub collection: String,
+    pub similarity: Similarity,
 }
 
 impl Snapshot {
@@ -55,6 +57,8 @@ impl Snapshot {
         index_snapshot: IndexSnapshot,
         storage_snapshot: StorageCheckpoint,
         dimensions: usize,
+        collection: String,
+        similarity: Similarity,
     ) -> Result<Snapshot, DbError> {
         let id = Uuid::new_v4();
         let date = SystemTime::now();
@@ -66,6 +70,8 @@ impl Snapshot {
             index_snapshot,
             storage_snapshot,
             dimensions,
+            collection,
+            similarity,
         })
     }
 
@@ -130,6 +136,8 @@ impl Snapshot {
             index_type: self.index_snapshot.index_type,
             dimensions: self.dimensions,
             storage_checkpoint_filename,
+            collection: self.collection.clone(),
+            similarity: self.similarity,
         };
 
         let manifest_path = manifest

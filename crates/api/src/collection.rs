@@ -307,6 +307,13 @@ impl CollectionManager {
         Ok(())
     }
 
+    // snapshots live at <DATA_PATH>/snapshots/<collection>/
+    pub fn snapshots_dir(&self, name: &str) -> Result<PathBuf> {
+        let key = Self::resolve(name);
+        let _spec = self.describe(key)?;
+        Ok(self.root.join("snapshots").join(key))
+    }
+
     // Snapshot specs and persist. Callers that already hold the specs guard must call
     // write_catalog_locked directly - re-acquiring results in a deadlock, since RwLock is not reentrant
     fn save_catalog(&self) -> Result<()> {

@@ -77,6 +77,9 @@ impl From<api::error::ApiError> for GrpcError {
                     message: format!("collection '{name}' storage conflict: {reason}"),
                 }
             }
+            ApiError::SnapshotError { reason } => GrpcError::Internal {
+                message: format!("snapshot error: {reason}"),
+            },
         }
     }
 }

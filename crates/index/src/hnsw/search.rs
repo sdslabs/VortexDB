@@ -1,8 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
-use std::collections::HashSet;
 
-use defs::{OrdF32, PointId};
+use defs::OrdF32;
 
 use crate::Result;
 
@@ -13,33 +12,19 @@ impl HnswIndex {
     /// - start from `ep` and evaluate neighbors at `level`
     /// - move to a neighbor only if it strictly improves distance
     /// - stop when no improvement and return the last id
-    pub(super) fn greedy_search_layer(
-        &self,
-        ep: PointId,
-        level: usize,
-        query: &[f32],
-    ) -> Result<PointId> {
+    pub(super) fn greedy_search_layer(&self, ep: u32, level: usize, query: &[f32]) -> Result<u32> {
         let mut current = ep;
         loop {
             let cur_vec = self.get_vec(current)?;
             let mut best_score = self.distance(query, cur_vec);
             let mut best_id = current;
 
-            let empty: &[PointId] = &[];
-            let neighbors = self
-                .index
-                .nodes
-                .get(&current)
-                .and_then(|n| n.neighbors.get(level))
-                .map(|v| v.as_slice())
-                .unwrap_or(empty);
-
-            for &n in neighbors {
+            for &n in self.index.links(current, level) {
                 if n == current {
                     continue;
                 }
                 // Skip deleted neighbors
-                if let Some(nn) = self.index.nodes.get(&n)
+                if let Some(nn) = self.index.node(n)
                     && nn.deleted
                 {
                     continue;
@@ -67,26 +52,27 @@ impl HnswIndex {
     /// - return W as (id, distance) sorted by ascending distance
     pub(super) fn search_layer_for_insert(
         &self,
-        ep: PointId,
+        ep: u32,
         level: usize,
         query: &[f32],
         ef_construction: usize,
-    ) -> Result<Vec<(PointId, f32)>> {
-        let mut visited: HashSet<PointId> = HashSet::new();
+    ) -> Result<Vec<(u32, f32)>> {
+        let mut visited = self.visited.get(self.index.nodes.len());
 
-        let mut candidates: BinaryHeap<(Reverse<OrdF32>, PointId)> = BinaryHeap::new();
-        let mut w_heap: BinaryHeap<(OrdF32, PointId)> = BinaryHeap::new();
+        let mut candidates: BinaryHeap<(Reverse<OrdF32>, u32)> = BinaryHeap::new();
+        let mut w_heap: BinaryHeap<(OrdF32, u32)> = BinaryHeap::new();
 
         // Seed with a non-deleted entry point
-        let seed = match self.index.nodes.get(&ep) {
+        let seed = match self.index.node(ep) {
             Some(n) if !n.deleted && (n.level as usize) >= level => ep,
             _ => self
                 .index
                 .nodes
                 .iter()
+                .enumerate()
                 .filter(|(_, n)| !n.deleted && (n.level as usize) >= level)
-                .max_by(|a, b| a.1.level.cmp(&b.1.level).then_with(|| a.0.cmp(b.0)))
-                .map(|(id, _)| *id)
+                .max_by(|a, b| a.1.level.cmp(&b.1.level).then_with(|| a.0.cmp(&b.0)))
+                .map(|(n, _)| n as u32)
                 .unwrap_or(ep),
         };
 
@@ -103,21 +89,12 @@ impl HnswIndex {
                 break;
             }
 
-            let empty: &[PointId] = &[];
-            let neighbors = self
-                .index
-                .nodes
-                .get(&current)
-                .and_then(|n| n.neighbors.get(level))
-                .map(|v| v.as_slice())
-                .unwrap_or(empty);
-
-            for &n in neighbors {
+            for &n in self.index.links(current, level) {
                 if !visited.insert(n) {
                     continue;
                 }
                 // Skip deleted neighbors
-                if let Some(nn) = self.index.nodes.get(&n)
+                if let Some(nn) = self.index.node(n)
                     && nn.deleted
                 {
                     continue;
@@ -137,11 +114,12 @@ impl HnswIndex {
             }
         }
 
-        let mut w: Vec<(PointId, f32)> = w_heap
+        let mut w: Vec<(u32, f32)> = w_heap
             .into_iter()
             .map(|(d, id)| (id, d.into_inner()))
             .collect();
         w.sort_unstable_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+        self.visited.put(visited);
         Ok(w)
     }
 
@@ -151,16 +129,16 @@ impl HnswIndex {
     /// - return up to `m` ids
     pub(super) fn select_neighbors_heuristic(
         &self,
-        candidates: &[(PointId, f32)],
+        candidates: &[(u32, f32)],
         m: usize,
-    ) -> Result<Vec<PointId>> {
+    ) -> Result<Vec<u32>> {
         if candidates.is_empty() || m == 0 {
             return Ok(Vec::new());
         }
         let mut sorted = candidates.to_vec();
         sorted.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
 
-        let mut result: Vec<PointId> = Vec::with_capacity(m);
+        let mut result: Vec<u32> = Vec::with_capacity(m);
 
         'outer: for &(cand_id, cand_dist_to_q) in &sorted {
             let cand_vec = self.get_vec(cand_id)?;
@@ -186,8 +164,8 @@ impl HnswIndex {
     /// - skip linking into deleted nodes
     pub(super) fn connect_bidirectional(
         &mut self,
-        p: PointId,
-        neighbors: &[PointId],
+        p: u32,
+        neighbors: &[u32],
         level: usize,
         m: usize,
     ) -> Result<()> {
@@ -197,6 +175,17 @@ impl HnswIndex {
             if n == p {
                 continue;
             }
+
+            // The list has room: just add p, no need to compute distances or sort
+            let list = self.index.links(n, level);
+            if list.len() < m {
+                if !list.contains(&p) {
+                    self.index.push_link(n, level, p);
+                }
+                continue;
+            }
+
+            // The list is full: keep only the closest m
             self.merge_and_prune(n, level, &[p], m)?;
         }
         Ok(())
@@ -205,32 +194,19 @@ impl HnswIndex {
 
 impl HnswIndex {
     /// Pick a non-deleted entry point
-    pub(super) fn pick_entry(&self) -> Option<PointId> {
+    pub(super) fn pick_entry(&self) -> Option<u32> {
         if let Some(ep) = self.index.entry_point
-            && self.index.nodes.get(&ep).is_some_and(|n| !n.deleted)
+            && self.index.node(ep).is_some_and(|n| !n.deleted)
         {
             return Some(ep);
         }
         self.index
             .nodes
             .iter()
+            .enumerate()
             .filter(|(_, n)| !n.deleted)
-            .max_by(|a, b| a.1.level.cmp(&b.1.level).then_with(|| a.0.cmp(b.0)))
-            .map(|(id, _)| *id)
-    }
-
-    /// Ensure `node.neighbors[level]` exists
-    fn ensure_level(&mut self, id: PointId, level: usize) {
-        if let Some(node) = self.index.nodes.get(&id)
-            && node.neighbors.len() > level
-        {
-            return;
-        }
-
-        let node = self.index.nodes.get_mut(&id).expect("node must exist");
-        if node.neighbors.len() <= level {
-            node.neighbors.resize(level + 1, Vec::new());
-        }
+            .max_by(|a, b| a.1.level.cmp(&b.1.level).then_with(|| a.0.cmp(&b.0)))
+            .map(|(n, _)| n as u32)
     }
 
     /// Merge existing neighbors at `level` with `to_add`, then score by distance to `center`.
@@ -238,50 +214,39 @@ impl HnswIndex {
     /// Write the pruned list back to `center.neighbors[level]`.
     fn merge_and_prune(
         &mut self,
-        center: PointId,
+        center: u32,
         level: usize,
-        to_add: &[PointId],
+        to_add: &[u32],
         cap: usize,
     ) -> Result<()> {
-        self.ensure_level(center, level);
-
-        let mut merged: Vec<PointId> = {
-            let center_node = self.index.nodes.get_mut(&center).unwrap();
-            std::mem::take(&mut center_node.neighbors[level])
-        };
-
-        let mut seen: HashSet<PointId> = merged.iter().copied().collect();
+        let mut merged: Vec<u32> = self.index.links(center, level).to_vec();
 
         for &n in to_add {
             if n == center {
                 continue;
             }
-            if !seen.insert(n) {
-                continue;
-            }
-            if let Some(nn) = self.index.nodes.get(&n)
-                && nn.deleted
-            {
+            if merged.contains(&n) {
                 continue;
             }
             merged.push(n);
         }
 
         let center_vec = self.get_vec(center)?;
-        let mut scored: Vec<(PointId, f32)> = Vec::with_capacity(merged.len());
+        let mut scored: Vec<(u32, f32)> = Vec::with_capacity(merged.len());
 
         for nid in merged {
+            // deleted points leave the list here, old ones included
+            if self.index.nodes[nid as usize].deleted {
+                continue;
+            }
             let d = self.distance(center_vec, self.get_vec(nid)?);
             scored.push((nid, d));
         }
         scored.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
         scored.truncate(cap);
-        let new_list: Vec<PointId> = scored.into_iter().map(|(nid, _)| nid).collect();
+        let new_list: Vec<u32> = scored.into_iter().map(|(nid, _)| nid).collect();
 
-        {
-            let center_node = self.index.nodes.get_mut(&center).unwrap();
-            center_node.neighbors[level] = new_list;
-        }
+        self.index.set_links(center, level, new_list);
         Ok(())
     }
 }

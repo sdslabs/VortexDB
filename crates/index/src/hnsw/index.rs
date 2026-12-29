@@ -5,7 +5,8 @@ use defs::{DenseVector, Dimension, IndexedVector, PointId, Similarity};
 use crate::VectorIndex;
 use crate::{IndexError, Result, distance};
 
-use super::types::{HnswStats, LevelGenerator, Node, PointIndexation};
+use super::kernel;
+use super::types::{HnswStats, LevelGenerator, Node, PointIndexation, VisitedPool};
 use std::cmp::{max, min};
 
 #[derive(Debug, Clone, Copy)]
@@ -39,10 +40,12 @@ pub struct HnswIndex {
     pub data_dimension: Dimension,
     // Default query beam width (ef); recommended ef ≥ k at query time
     pub ef: usize,
-    // In-memory vector cache owned by the index
-    pub cache: HashMap<PointId, DenseVector>,
+    // All vectors back to back; point n starts at n * data_dimension
+    pub vectors: Vec<f32>,
     // Fixed metric for this index; used consistently in insert and search
     pub similarity: Similarity,
+    // Visited lists reused by searches
+    pub visited: VisitedPool,
 }
 
 impl HnswIndex {
@@ -66,8 +69,11 @@ impl HnswIndex {
             max_connections,
             max_connections_0,
             max_layer,
-            points_by_layer: vec![Vec::new(); max_layer],
-            nodes: HashMap::new(),
+            ids: Vec::new(),
+            id_of: HashMap::new(),
+            nodes: Vec::new(),
+            links0: Vec::new(),
+            counts0: Vec::new(),
             entry_point: None,
             level_generator,
         };
@@ -77,16 +83,22 @@ impl HnswIndex {
             index,
             data_dimension,
             ef,
-            cache: HashMap::new(),
+            vectors: Vec::new(),
             similarity,
+            visited: VisitedPool::default(),
         }
     }
 
     /// Returns a slice of the stored vector for the given PointId.
     /// TODO: integrate this cache with an in-memory store backed by RocksDB; on cache miss,
     /// fetch from storage, populate the cache, and return a stable slice.
-    pub(super) fn get_vec(&self, id: PointId) -> Result<&Vec<f32>> {
-        self.cache.get(&id).ok_or(IndexError::PointNotFound { id })
+    pub(super) fn get_vec(&self, n: u32) -> Result<&[f32]> {
+        let start = n as usize * self.data_dimension;
+        self.vectors
+            .get(start..start + self.data_dimension)
+            .ok_or_else(|| IndexError::PointNotFound {
+                id: self.index.ids[n as usize],
+            })
     }
 }
 
@@ -98,7 +110,7 @@ impl VectorIndex for HnswIndex {
     /// - for each level down to 0: ef-construction, diversity pruning, bidirectional connect with caps
     /// - if l is above current max level, update the entry point
     fn insert(&mut self, vector: IndexedVector) -> Result<()> {
-        if self.index.nodes.contains_key(&vector.id) {
+        if self.index.id_of.contains_key(&vector.id) {
             return Err(IndexError::PointAlreadyExists { id: vector.id });
         }
 
@@ -112,10 +124,14 @@ impl VectorIndex for HnswIndex {
 
         let new_id: PointId = vector.id;
 
-        let mut query_vec = vector.vector;
-        self.normalize_if_cosine(&mut query_vec);
+        let n = u32::try_from(self.index.ids.len()).map_err(|_| IndexError::HnswError {
+            message: "too many points".to_string(),
+        })?;
+        self.index.ids.push(new_id);
+        self.index.id_of.insert(new_id, n);
 
-        self.cache.insert(new_id, query_vec.clone());
+        let mut query_vec = vector.vector;
+        self.push_vector(&mut query_vec);
 
         let mut rng = rand::rng();
         let l: u8 = self
@@ -124,33 +140,20 @@ impl VectorIndex for HnswIndex {
             .sample_level(&mut rng, self.index.max_layer);
 
         let node = Node {
-            id: new_id,
             level: l,
-            neighbors: vec![vec![]; (l as usize) + 1],
+            neighbors: vec![vec![]; l as usize],
             deleted: false,
         };
 
-        let needed_layers = (l as usize) + 1;
-        if self.index.points_by_layer.len() < needed_layers {
-            self.index.points_by_layer.resize(needed_layers, Vec::new());
-        }
-        self.index.nodes.insert(new_id, node);
-        for layer in 0..=l as usize {
-            self.index.points_by_layer[layer].push(new_id);
-        }
+        self.index.push_node(node);
 
         if self.index.entry_point.is_none() {
-            self.index.entry_point = Some(new_id);
+            self.index.entry_point = Some(n);
             return Ok(());
         }
 
         let mut ep = self.index.entry_point.unwrap();
-        let current_max_level = self
-            .index
-            .nodes
-            .get(&ep)
-            .map(|n| n.level as usize)
-            .unwrap_or(0);
+        let current_max_level = self.index.node(ep).map(|n| n.level as usize).unwrap_or(0);
         if current_max_level > (l as usize) {
             for level in ((l as usize + 1)..=current_max_level).rev() {
                 ep = self.greedy_search_layer(ep, level, &query_vec)?;
@@ -166,30 +169,30 @@ impl VectorIndex for HnswIndex {
                 self.index.max_connections
             };
             let chosen = self.select_neighbors_heuristic(&w, m_level)?;
-            self.connect_bidirectional(new_id, &chosen, level, m_level)?;
+            self.connect_bidirectional(n, &chosen, level, m_level)?;
             if let Some((closest_id, _)) = w.first() {
                 ep = *closest_id;
             }
         }
         if (l as usize) > current_max_level {
-            self.index.entry_point = Some(new_id);
+            self.index.entry_point = Some(n);
         }
 
         Ok(())
     }
 
     /// Delete a point (soft)
-    /// - mark node as deleted and clear its cached vector
+    /// - mark node as deleted (its vector stays in `vectors`)
     /// - traversals skip deleted nodes
     /// - if entry point was deleted, move it to the highest-level non-deleted node (or None)
     fn delete(&mut self, point_id: PointId) -> Result<bool> {
-        if let Some(node) = self.index.nodes.get_mut(&point_id) {
+        if let Some(&n) = self.index.id_of.get(&point_id) {
+            let node = &mut self.index.nodes[n as usize];
             if node.deleted {
                 return Ok(false);
             }
             node.deleted = true;
-            self.cache.remove(&point_id);
-            if self.index.entry_point == Some(point_id) {
+            if self.index.entry_point == Some(n) {
                 self.index.entry_point = self.pick_entry();
             }
             return Ok(true);
@@ -245,8 +248,7 @@ impl VectorIndex for HnswIndex {
         let mut ep = entry;
         let current_max_level = self
             .index
-            .nodes
-            .get(&entry)
+            .node(entry)
             .map(|n| n.level as usize)
             .unwrap_or(0);
         if current_max_level > 0 {
@@ -260,7 +262,12 @@ impl VectorIndex for HnswIndex {
         if matches!(self.similarity, Similarity::Euclidean) {
             w.iter_mut().for_each(|(_, d)| *d = d.sqrt());
         }
-        Ok(w)
+
+        let mut results: Vec<(PointId, f32)> = Vec::with_capacity(w.len());
+        for (n, d) in w {
+            results.push((self.index.ids[n as usize], d));
+        }
+        Ok(results)
     }
 }
 
@@ -268,30 +275,23 @@ impl HnswIndex {
     /// Full rebuild from surviving (non-deleted) vectors currently in-memory.
     /// Gathers all non-deleted vectors from the cache, clears the graph, and reinserts.
     pub fn rebuild_full(&mut self) -> Result<()> {
-        let ids: Vec<PointId> = self
-            .index
-            .nodes
-            .iter()
-            .filter(|(_, n)| !n.deleted)
-            .map(|(id, _)| *id)
-            .collect();
-        let mut points: Vec<IndexedVector> = Vec::with_capacity(ids.len());
-        for id in ids {
-            if let Some(vec) = self.cache.get(&id) {
-                points.push(IndexedVector {
-                    id,
-                    vector: vec.clone(),
-                });
-            } else {
+        let mut points: Vec<IndexedVector> = Vec::new();
+        for (n, node) in self.index.nodes.iter().enumerate() {
+            if node.deleted {
                 continue;
             }
+            points.push(IndexedVector {
+                id: self.index.ids[n],
+                vector: self.get_vec(n as u32)?.to_vec(),
+            });
         }
         self.index.nodes.clear();
-        for layer in &mut self.index.points_by_layer {
-            layer.clear();
-        }
+        self.index.links0.clear();
+        self.index.counts0.clear();
+        self.index.ids.clear();
+        self.index.id_of.clear();
         self.index.entry_point = None;
-        self.cache.clear();
+        self.vectors.clear();
         for iv in points {
             self.insert(iv)?;
         }
@@ -304,7 +304,7 @@ impl HnswIndex {
         if total == 0 {
             return 0.0;
         }
-        let deleted = self.index.nodes.values().filter(|n| n.deleted).count();
+        let deleted = self.index.nodes.iter().filter(|n| n.deleted).count();
         deleted as f32 / total as f32
     }
 
@@ -313,7 +313,7 @@ impl HnswIndex {
         let mut alive = 0usize;
         let mut deleted = 0usize;
         let mut hist: std::collections::BTreeMap<u8, usize> = std::collections::BTreeMap::new();
-        for n in self.index.nodes.values() {
+        for n in self.index.nodes.iter() {
             if n.deleted {
                 deleted += 1;
             } else {
@@ -326,6 +326,12 @@ impl HnswIndex {
             deleted,
             level_histogram: hist,
         }
+    }
+
+    // Stores the vector of the next point; insert and snapshot load both use this
+    pub(super) fn push_vector(&mut self, v: &mut [f32]) {
+        self.normalize_if_cosine(v);
+        self.vectors.extend_from_slice(v);
     }
 
     /// Normalize vector in-place if cosine similarity is used
@@ -344,18 +350,8 @@ impl HnswIndex {
     pub(super) fn distance(&self, a: &[f32], b: &[f32]) -> f32 {
         debug_assert_eq!(a.len(), b.len());
         match self.similarity {
-            Similarity::Euclidean => a
-                .iter()
-                .zip(b.iter())
-                .map(|(&x, &y)| {
-                    let d = x - y;
-                    d * d
-                })
-                .sum(),
-            Similarity::Cosine => {
-                let dot = a.iter().zip(b.iter()).map(|(&x, &y)| x * y).sum::<f32>();
-                1.0 - dot
-            }
+            Similarity::Euclidean => kernel::l2_squared(a, b),
+            Similarity::Cosine => 1.0 - kernel::dot(a, b),
             Similarity::Manhattan | Similarity::Hamming => distance(a, b, self.similarity),
         }
     }

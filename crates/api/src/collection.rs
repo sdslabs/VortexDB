@@ -4,9 +4,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
-use defs::{Dimension, Similarity};
+use defs::{Dimension, Similarity, SnapshottableDb};
 use index::IndexType;
 use serde::{Deserialize, Serialize};
+use snapshot::{
+    engine::SnapshotEngine,
+    registry::{SnapshotRegistry, local::LocalRegistry},
+};
 
 use crate::{ApiError, DbConfig, Result, VectorDb, init_api};
 
@@ -312,6 +316,28 @@ impl CollectionManager {
         let key = Self::resolve(name);
         let _spec = self.describe(key)?;
         Ok(self.root.join("snapshots").join(key))
+    }
+
+    // snapshot engine bound to one collection
+    pub fn snapshot_engine(&self, name: &str, last_k: usize) -> Result<SnapshotEngine> {
+        let key = Self::resolve(name);
+        let spec = self.describe(key)?;
+        let db = self.get(key)?;
+        let dir = self.root.join("snapshots").join(key);
+
+        let registry = LocalRegistry::new(&dir).map_err(|e| ApiError::SnapshotError {
+            reason: format!("{e:?}"),
+        })?;
+        let registry: Arc<Mutex<dyn SnapshotRegistry>> = Arc::new(Mutex::new(registry));
+        let db: Arc<dyn SnapshottableDb> = db;
+
+        Ok(SnapshotEngine::new(
+            last_k,
+            spec.id,
+            spec.similarity,
+            db,
+            registry,
+        ))
     }
 
     // Snapshot specs and persist. Callers that already hold the specs guard must call

@@ -1,4 +1,4 @@
-use defs::{DbError, SnapshottableDb};
+use defs::{DbError, Similarity, SnapshottableDb};
 use std::{
     collections::VecDeque,
     sync::{Arc, Condvar, Mutex},
@@ -9,8 +9,10 @@ use crate::{metadata::Metadata, registry::SnapshotRegistry};
 
 pub struct SnapshotEngine {
     last_k: usize, // only retain the last k snapshots on disk. old/stale snapshots are marked as dead on the registry
+    collection: String,
+    similarity: Similarity,
     snapshot_queue: Arc<Mutex<VecDeque<Metadata>>>,
-    db: Arc<Mutex<dyn SnapshottableDb>>,
+    db: Arc<dyn SnapshottableDb>,
     registry: Arc<Mutex<dyn SnapshotRegistry>>,
     worker_ctx: WorkerContext,
 }
@@ -34,11 +36,15 @@ impl WorkerContext {
 impl SnapshotEngine {
     pub fn new(
         last_k: usize,
-        db: Arc<Mutex<dyn SnapshottableDb>>,
+        collection: String,
+        similarity: Similarity,
+        db: Arc<dyn SnapshottableDb>,
         registry: Arc<Mutex<dyn SnapshotRegistry>>,
     ) -> Self {
         Self {
             last_k,
+            collection,
+            similarity,
             snapshot_queue: Arc::new(Mutex::new(VecDeque::new())),
             db,
             registry,
@@ -49,10 +55,12 @@ impl SnapshotEngine {
     // take a snapshot on the callers thread
     pub fn snapshot(&mut self) -> Result<(), DbError> {
         Self::take_snapshot(
-            &mut self.db,
+            &self.db,
             &mut self.registry,
             &mut self.snapshot_queue,
             self.last_k,
+            &self.collection,
+            self.similarity,
         )
     }
 
@@ -68,20 +76,22 @@ impl SnapshotEngine {
 
     // helper function to take snapshot
     fn take_snapshot(
-        db: &mut Arc<Mutex<dyn SnapshottableDb>>,
+        db: &Arc<dyn SnapshottableDb>,
         registry: &mut Arc<Mutex<dyn SnapshotRegistry>>,
         snapshot_queue: &mut Arc<Mutex<VecDeque<Metadata>>>,
         last_k: usize,
+        collection: &str,
+        similarity: Similarity,
     ) -> Result<(), DbError> {
         let snapshot_path = db
-            .lock()
-            .map_err(|_| DbError::LockError)?
             .create_snapshot(
                 registry
                     .lock()
                     .map_err(|_| DbError::LockError)?
                     .dir()
                     .as_path(),
+                collection,
+                similarity,
             )
             .map_err(|err| {
                 DbError::SnapshotEngineError(format!("Could not create snapshot : {:?}", err))

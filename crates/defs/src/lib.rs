@@ -10,5 +10,10 @@ pub use types::*;
 
 // hoisted trait so it can be used by the snapshots crate
 pub trait SnapshottableDb: Send + Sync {
-    fn create_snapshot(&self, dir_path: &Path) -> Result<PathBuf, DbError>;
+    fn create_snapshot(
+        &self,
+        dir_path: &Path,
+        collection: &str,
+        similarity: Similarity,
+    ) -> Result<PathBuf, DbError>;
 }

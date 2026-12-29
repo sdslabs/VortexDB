@@ -379,7 +379,7 @@ fn test_create_and_load_snapshot_with_in_memory_storage() {
 #[test]
 fn test_snapshot_engine() {
     let (_db, _temp_dir) = create_test_db();
-    let db = Arc::new(Mutex::new(_db));
+    let db = Arc::new(_db);
 
     let registry_tempdir = tempdir().unwrap();
 
@@ -400,8 +400,6 @@ fn test_snapshot_engine() {
     for (i, vector) in test_vectors.clone().into_iter().enumerate() {
         se.snapshot().unwrap();
         let id = db
-            .lock()
-            .unwrap()
             .insert(
                 vector.clone(),
                 Payload {

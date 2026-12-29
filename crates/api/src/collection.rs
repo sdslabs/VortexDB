@@ -4,9 +4,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
-use defs::{Dimension, Similarity};
+use defs::{Dimension, Similarity, SnapshottableDb};
 use index::IndexType;
 use serde::{Deserialize, Serialize};
+use snapshot::{
+    Snapshot,
+    engine::SnapshotEngine,
+    registry::{SnapshotRegistry, local::LocalRegistry},
+};
 
 use crate::{ApiError, DbConfig, Result, VectorDb, init_api};
 
@@ -305,6 +310,99 @@ impl CollectionManager {
         }
 
         Ok(())
+    }
+
+    // snapshots live at <DATA_PATH>/snapshots/<collection>/
+    pub fn snapshots_dir(&self, name: &str) -> Result<PathBuf> {
+        let key = Self::resolve(name);
+        let _spec = self.describe(key)?;
+        Ok(self.root.join("snapshots").join(key))
+    }
+
+    // snapshot engine bound to one collection
+    pub fn snapshot_engine(&self, name: &str, last_k: usize) -> Result<SnapshotEngine> {
+        let key = Self::resolve(name);
+        let spec = self.describe(key)?;
+        let db = self.get(key)?;
+        let dir = self.root.join("snapshots").join(key);
+
+        let registry = LocalRegistry::new(&dir).map_err(|e| ApiError::SnapshotError {
+            reason: format!("{e:?}"),
+        })?;
+        let registry: Arc<Mutex<dyn SnapshotRegistry>> = Arc::new(Mutex::new(registry));
+        let db: Arc<dyn SnapshottableDb> = db;
+
+        Ok(SnapshotEngine::new(
+            last_k,
+            spec.id,
+            spec.similarity,
+            db,
+            registry,
+        ))
+    }
+
+    // (reclaim orphan)
+    pub fn restore_collection(&self, snapshot_path: &Path) -> Result<Arc<VectorDb>> {
+        let manifest = Snapshot::manifest(snapshot_path).map_err(|e| ApiError::SnapshotError {
+            reason: format!("{e:?}"),
+        })?;
+
+        let name = manifest.collection.clone();
+        validate_name(&name)?;
+
+        if manifest.storage_type != self.defaults.storage_type {
+            return Err(ApiError::SnapshotError {
+                reason: format!(
+                    "snapshot was taken with storage type {:?} but this server uses {:?}",
+                    manifest.storage_type, self.defaults.storage_type
+                ),
+            });
+        }
+
+        {
+            let collections = self.collections.read().map_err(|_| ApiError::LockError)?;
+            if collections.contains_key(&name) {
+                return Err(ApiError::CollectionAlreadyExists { name });
+            }
+        }
+
+        let data_path = self.root.join("collections").join(&name);
+        let (storage, index, manifest) =
+            Snapshot::load(snapshot_path, &data_path).map_err(|e| ApiError::SnapshotError {
+                reason: format!("{e:?}"),
+            })?;
+
+        let db = Arc::new(VectorDb::_new(storage, index, manifest.dimensions));
+        let spec = CollectionSpec {
+            id: name.clone(),
+            dimension: manifest.dimensions,
+            similarity: manifest.similarity,
+            index_type: manifest.index_type,
+        };
+
+        {
+            let mut collections = self.collections.write().map_err(|_| ApiError::LockError)?;
+            if collections.contains_key(&name) {
+                return Err(ApiError::CollectionAlreadyExists { name });
+            }
+            collections.insert(name.clone(), Arc::clone(&db));
+        }
+
+        {
+            let mut specs = self.specs.write().map_err(|_| ApiError::LockError)?;
+            specs.insert(name.clone(), spec);
+
+            if let Err(e) = self.write_catalog_locked(&specs) {
+                specs.remove(&name);
+                drop(specs);
+                if let Ok(mut collections) = self.collections.write() {
+                    collections.remove(&name);
+                }
+                return Err(e);
+            }
+        }
+
+        Ok(db)
     }
 
     // Snapshot specs and persist. Callers that already hold the specs guard must call

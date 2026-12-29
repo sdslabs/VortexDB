@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use defs::{DbError, SnapshottableDb};
+use defs::{DbError, Similarity, SnapshottableDb};
 
 use crate::{engine::SnapshotEngine, metadata::Metadata, registry::SnapshotRegistry};
 
@@ -95,12 +95,16 @@ impl SnapshotEngine {
         let worker_cv_clone = Arc::clone(&self.worker_ctx.worker_cv);
         let snapshot_queue_clone = Arc::clone(&self.snapshot_queue);
         let last_k_clone = self.last_k;
+        let collection_clone = self.collection.clone();
+        let similarity_clone = self.similarity;
 
         let dur_interval = Duration::from_secs(interval as u64);
         self.worker_ctx.join_handle = Some(std::thread::spawn(move || -> Result<(), DbError> {
             Self::worker(
                 dur_interval,
                 last_k_clone,
+                collection_clone,
+                similarity_clone,
                 worker_running_clone,
                 db_clone,
                 registry_clone,
@@ -115,8 +119,10 @@ impl SnapshotEngine {
     fn worker(
         interval: Duration,
         last_k: usize,
+        collection: String,
+        similarity: Similarity,
         worker_running: Arc<Mutex<bool>>,
-        mut db: Arc<Mutex<dyn SnapshottableDb>>,
+        db: Arc<dyn SnapshottableDb>,
         mut registry: Arc<Mutex<dyn SnapshotRegistry>>,
         worker_cv: Arc<Condvar>,
         mut snapshot_queue: Arc<Mutex<VecDeque<Metadata>>>,
@@ -130,7 +136,14 @@ impl SnapshotEngine {
                 }
             }
 
-            Self::take_snapshot(&mut db, &mut registry, &mut snapshot_queue, last_k)?;
+            Self::take_snapshot(
+                &db,
+                &mut registry,
+                &mut snapshot_queue,
+                last_k,
+                &collection,
+                similarity,
+            )?;
 
             let worker_running = worker_running.lock().map_err(|_| DbError::LockError)?;
             let _ = worker_cv

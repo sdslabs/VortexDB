@@ -44,6 +44,9 @@ pub enum ApiError {
 
     #[snafu(display("Collection storage conflict for '{name}': {reason}"))]
     CollectionDirectoryConflict { name: String, reason: String },
+
+    #[snafu(display("Snapshot error: {reason}"))]
+    SnapshotError { reason: String },
 }
 
 pub type Result<T, E = ApiError> = std::result::Result<T, E>;

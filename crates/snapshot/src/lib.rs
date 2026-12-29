@@ -12,14 +12,16 @@ use crate::{
 };
 
 use chrono::{DateTime, Local};
-use defs::DbError;
+use defs::{DbError, Similarity};
 use flate2::read::GzDecoder;
 use index::{
     IndexSnapshot, IndexType, VectorIndex, flat::index::FlatIndex, hnsw::HnswIndex,
     kd_tree::index::KDTree,
 };
 use semver::Version;
+use serde::Deserialize;
 use std::{
+    ffi::OsStr,
     fs::File,
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
@@ -33,7 +35,11 @@ use tar::Archive;
 use tempfile::tempdir;
 use uuid::Uuid;
 
-type VectorDbRestore = (Arc<dyn StorageEngine>, Arc<RwLock<dyn VectorIndex>>, usize);
+pub type VectorDbRestore = (
+    Arc<dyn StorageEngine>,
+    Arc<RwLock<dyn VectorIndex>>,
+    Manifest,
+);
 
 pub struct Snapshot {
     pub id: Uuid,
@@ -42,6 +48,8 @@ pub struct Snapshot {
     pub index_snapshot: IndexSnapshot,
     pub storage_snapshot: StorageCheckpoint,
     pub dimensions: usize,
+    pub collection: String,
+    pub similarity: Similarity,
 }
 
 impl Snapshot {
@@ -49,6 +57,8 @@ impl Snapshot {
         index_snapshot: IndexSnapshot,
         storage_snapshot: StorageCheckpoint,
         dimensions: usize,
+        collection: String,
+        similarity: Similarity,
     ) -> Result<Snapshot, DbError> {
         let id = Uuid::new_v4();
         let date = SystemTime::now();
@@ -60,6 +70,8 @@ impl Snapshot {
             index_snapshot,
             storage_snapshot,
             dimensions,
+            collection,
+            similarity,
         })
     }
 
@@ -124,6 +136,8 @@ impl Snapshot {
             index_type: self.index_snapshot.index_type,
             dimensions: self.dimensions,
             storage_checkpoint_filename,
+            collection: self.collection.clone(),
+            similarity: self.similarity,
         };
 
         let manifest_path = manifest
@@ -194,14 +208,24 @@ impl Snapshot {
             ));
         }
 
-        let manifest = Manifest::load(&manifest_path)
+        let manifest_contents = std::fs::read_to_string(&manifest_path)
+            .map_err(|e| DbError::SnapshotError(format!("Couldn't read manifest: {}", e)))?;
+
+        #[derive(Deserialize)]
+        struct ManifestVersion {
+            sem_ver: String,
+        }
+        let manifest_version: ManifestVersion = serde_json::from_str(&manifest_contents)
             .map_err(|e| DbError::SnapshotError(format!("Couldn't load manifest: {}", e)))?;
 
-        if manifest.sem_ver != SNAPSHOT_PARSER_VER.to_string() {
+        if manifest_version.sem_ver != SNAPSHOT_PARSER_VER.to_string() {
             return Err(DbError::SnapshotError(
                 "Incompatible snapshot version".to_string(),
             ));
         }
+
+        let manifest: Manifest = serde_json::from_str(&manifest_contents)
+            .map_err(|e| DbError::SnapshotError(format!("Couldn't load manifest: {}", e)))?;
 
         let mut storage_engine: Box<dyn StorageEngine> = match manifest.storage_type {
             StorageType::InMemory => Box::new(MemoryStorage::new()),
@@ -214,7 +238,7 @@ impl Snapshot {
         let id = manifest.id;
         let index_metadata_path = temp_dir.join(util::metadata_filename(&id));
         let topology_path = temp_dir.join(util::topology_filename(&id));
-        let storage_checkpoint_path = temp_dir.join(manifest.storage_checkpoint_filename);
+        let storage_checkpoint_path = temp_dir.join(&manifest.storage_checkpoint_filename);
 
         if !index_metadata_path.exists()
             || !topology_path.exists()
@@ -296,6 +320,40 @@ impl Snapshot {
             .map_err(|_| DbError::LockError)?
             .populate_vectors(&*storage_engine)?;
 
-        Ok((storage_engine.into(), vector_index, manifest.dimensions))
+        Ok((storage_engine.into(), vector_index, manifest))
+    }
+
+    // read the manifest out of snapshot archive
+    pub fn manifest(path: &Path) -> Result<Manifest, DbError> {
+        let tar_gz = File::open(path)
+            .map_err(|e| DbError::SnapshotError(format!("Couldn't open snapshot: {}", e)))?;
+        let mut archive = Archive::new(GzDecoder::new(tar_gz));
+
+        let entries = archive.entries().map_err(|e| {
+            DbError::SnapshotError(format!("Couldn't read snapshot archive: {}", e))
+        })?;
+
+        for entry in entries {
+            let entry = entry.map_err(|e| {
+                DbError::SnapshotError(format!("Couldn't read snapshot entry: {}", e))
+            })?;
+
+            let is_manifest = match entry.path() {
+                Ok(entry_path) => entry_path
+                    .file_name()
+                    .map(|name| name == OsStr::new(MANIFEST_FILE))
+                    .unwrap_or(false),
+                Err(_) => false,
+            };
+
+            if is_manifest {
+                return serde_json::from_reader(entry)
+                    .map_err(|e| DbError::SnapshotError(format!("Couldn't load manifest: {}", e)));
+            }
+        }
+
+        Err(DbError::SnapshotError(
+            "Manifest file not found".to_string(),
+        ))
     }
 }

@@ -542,6 +542,40 @@ fn test_build_index() {
 }
 
 #[test]
+fn test_unindexed_field_pre_and_inline_error() {
+    let (db, _temp_dir) = create_test_db_with_storage(StorageType::InMemory);
+    let id = db
+        .insert(
+            vec![1.0, 0.0, 0.0],
+            test_payload("p", meta(json!({"a": 10}))),
+        )
+        .unwrap();
+
+    let filter = filter_eq_int("a", 10);
+
+    for mode in [FilterMode::Pre, FilterMode::Inline] {
+        let err = db
+            .search(SearchQueryInput {
+                vector: vec![1.0, 0.0, 0.0],
+                similarity: Similarity::Euclidean,
+                limit: 10,
+                ef: None,
+                filter: Some(filter.clone()),
+                filter_mode: mode,
+            })
+            .unwrap_err();
+        assert!(matches!(err, ApiError::MissingPayloadIndex { ref field } if field == "a"));
+    }
+
+    // Post always works
+    assert_eq!(search_ids_with(&db, filter.clone(), Post), vec![id]);
+
+    // Now only works when index exist
+    db.create_index("a", FieldType::Integer).unwrap();
+    assert_eq!(search_ids_with(&db, filter, FilterMode::Pre), vec![id]);
+}
+
+#[test]
 fn test_create_and_load_snapshot() {
     let (old_db, temp_dir) = create_test_db();
 

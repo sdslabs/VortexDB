@@ -153,6 +153,18 @@ impl PayloadIndexRegistry {
             FilterOp::Exists | FilterOp::NotExists | FilterOp::In => return None,
         })
     }
+
+    pub fn missing_index_field(&self, filter: &Filter) -> Option<String> {
+        match filter {
+            Filter::Condition(condition) => {
+                (!self.has_index(&condition.key)).then(|| condition.key.clone())
+            }
+            Filter::And(filters) | Filter::Or(filters) | Filter::Xor(filters) => {
+                filters.iter().find_map(|f| self.missing_index_field(f))
+            }
+            Filter::Not(inner) => self.missing_index_field(inner),
+        }
+    }
 }
 
 fn range_ids(

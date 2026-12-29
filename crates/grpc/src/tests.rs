@@ -1,10 +1,12 @@
 use crate::constants::AUTHORIZATION_HEADER_KEY;
 use crate::service::vectordb::vector_db_client::VectorDbClient;
+use crate::service::vectordb::{self as pbuf};
 use crate::service::vectordb::{
     ContentType, DenseVector, InsertVectorRequest, Payload, PointId, SearchRequest,
 };
 use crate::service::{VectorDBService, run_server};
 use crate::utils::ServerEndpoint;
+
 use api::DbConfig;
 use defs::{ApiKeyEntry, ApiKeyRole, ApiKeyStore, Similarity};
 use index::{IndexType, hnsw::HnswConfig, kd_tree::KDTreeConfig};
@@ -305,4 +307,59 @@ async fn test_readonly_key_can_search() {
     let resp = client.search_points(request).await;
 
     assert!(resp.is_ok());
+}
+
+#[tokio::test]
+async fn test_index_rpcs_create_list_drop() {
+    let (server_addr, _temp_dir) = start_test_server().await.unwrap();
+    let mut client = create_test_client(server_addr).await.unwrap();
+
+    let mut req = tonic::Request::new(pbuf::CreateIndexRequest {
+        field_name: "age".into(),
+        field_type: pbuf::FieldType::Integer as i32,
+    });
+    append_test_auth_header(&mut req, TEST_AUTH_BEARER_TOKEN);
+    client.create_index(req).await.unwrap();
+
+    let mut req = tonic::Request::new(pbuf::ListIndexesRequest {});
+    append_test_auth_header(&mut req, TEST_AUTH_BEARER_TOKEN);
+    let fields = client.list_indexes(req).await.unwrap().into_inner().fields;
+    assert_eq!(fields, vec!["age".to_string()]);
+
+    let mut req = tonic::Request::new(pbuf::CreateIndexRequest {
+        field_name: "age".into(),
+        field_type: pbuf::FieldType::Integer as i32,
+    });
+    append_test_auth_header(&mut req, TEST_AUTH_BEARER_TOKEN);
+    assert_eq!(
+        client.create_index(req).await.unwrap_err().code(),
+        tonic::Code::InvalidArgument
+    );
+
+    let mut req = tonic::Request::new(pbuf::DropIndexRequest {
+        field_name: "age".into(),
+    });
+    append_test_auth_header(&mut req, TEST_AUTH_BEARER_TOKEN);
+    client.drop_index(req).await.unwrap();
+
+    let mut req = tonic::Request::new(pbuf::ListIndexesRequest {});
+    append_test_auth_header(&mut req, TEST_AUTH_BEARER_TOKEN);
+    assert!(
+        client
+            .list_indexes(req)
+            .await
+            .unwrap()
+            .into_inner()
+            .fields
+            .is_empty()
+    );
+
+    let mut req = tonic::Request::new(pbuf::DropIndexRequest {
+        field_name: "age".into(),
+    });
+    append_test_auth_header(&mut req, TEST_AUTH_BEARER_TOKEN);
+    assert_eq!(
+        client.drop_index(req).await.unwrap_err().code(),
+        tonic::Code::NotFound
+    );
 }

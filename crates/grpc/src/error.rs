@@ -63,6 +63,13 @@ impl From<api::error::ApiError> for GrpcError {
                 message: format!("invalid search limit: {}", limit),
             },
             ApiError::InitializationFailed { reason } => GrpcError::Internal { message: reason },
+
+            ApiError::MissingPayloadIndex { field } => GrpcError::InvalidArgument {
+                message: format!(
+                    "index for payload field '{}' does not exist: create an index for this field or use Post filtering (filter_mode = Post)",
+                    field
+                ),
+            },
         }
     }
 }

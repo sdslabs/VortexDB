@@ -249,8 +249,9 @@ impl VectorDb {
             let matched = self
                 .storage
                 .get_payload(id)?
-                .is_some_and(|payload| filter.matches(&payload.metadata));
-            if matched {
+                .map(|payload| payload.metadata)
+                .unwrap_or_default();
+            if filter.matches(&matched) {
                 out.push((id, score));
                 if out.len() == query.limit {
                     break;
@@ -270,6 +271,10 @@ impl VectorDb {
                 .payload_indexes
                 .read()
                 .map_err(|_| ApiError::LockError)?;
+
+            if let Some(field) = registry.missing_index_field(&filter) {
+                return Err(ApiError::MissingPayloadIndex { field });
+            }
             registry.eval(&filter)
         };
 
@@ -299,6 +304,11 @@ impl VectorDb {
                 .payload_indexes
                 .read()
                 .map_err(|_| ApiError::LockError)?;
+
+            if let Some(field) = registry.missing_index_field(&filter) {
+                return Err(ApiError::MissingPayloadIndex { field });
+            }
+
             registry.eval(&filter)
         };
 

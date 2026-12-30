@@ -19,11 +19,13 @@ pub struct Manifest {
     pub sem_ver: String,
     pub index_metadata_checksum: String,
     pub index_topo_checksum: String,
+    pub payload_index_checksum: String,
     pub storage_checkpoint_checksum: String,
     pub index_type: IndexType,
     pub storage_type: StorageType,
     pub dimensions: usize,
     pub storage_checkpoint_filename: String,
+    pub payload_index_filename: String,
 }
 
 impl Manifest {

@@ -4,10 +4,15 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from vortexdb.async_client import AsyncVortexDB
+from vortexdb.grpc import vector_db_pb2
 from vortexdb.async_connection import AsyncGRPCConnection
 from vortexdb.models import (
     ContentType,
     DenseVector,
+    FieldType,
+    Filter,
+    FilterMode,
+    FilterOp,
     Payload,
     Point,
     Similarity,
@@ -61,6 +66,22 @@ def test_async_insert_rejects_invalid_vector(client):
                 vector=[1, 2, 3],
                 payload=Payload.text("hello"),
             )
+
+    asyncio.run(run())
+
+def test_async_insert_request_carries_metadata(client, mock_connection):
+    async def run():
+        response = Mock()
+        response.id = Mock(value="p1")
+        mock_connection.call.return_value = response
+
+        await client.insert(
+            vector=DenseVector([1, 2, 3]),
+            payload=Payload.text("hello", {"age": 23}),
+        )
+
+        request = mock_connection.call.call_args.args[1]
+        assert request.payload.metadata["age"].integer_value == 23
 
     asyncio.run(run())
 
@@ -127,6 +148,7 @@ def test_async_get_point_success(client, mock_connection):
         proto_point.vector.values = [1, 2, 3]
         proto_point.payload.content_type = ContentType.TEXT.to_proto()
         proto_point.payload.content = "hello"
+        proto_point.payload.metadata = {}
 
         mock_connection.call.return_value = proto_point
 
@@ -146,6 +168,23 @@ def test_async_get_point_not_found(client, mock_connection):
         result = await client.get(point_id="missing")
 
         assert result is None
+
+    asyncio.run(run())
+
+def test_async_get_point_preserves_metadata(client, mock_connection):
+    async def run():
+        mock_connection.call.return_value = vector_db_pb2.Point(
+            id=vector_db_pb2.PointID(id=vector_db_pb2.UUID(value="p1")),
+            vector=vector_db_pb2.DenseVector(values=[1, 2, 3]),
+            payload=vector_db_pb2.Payload(
+                content_type=vector_db_pb2.Text,
+                content="hello",
+                metadata={"age": vector_db_pb2.Value(integer_value=23)},
+            ),
+        )
+
+        point = await client.get(point_id="p1")
+        assert point.payload.metadata == {"age": 23}
 
     asyncio.run(run())
 
@@ -230,6 +269,47 @@ def test_async_search_invalid_vector(client):
                 similarity=Similarity.COSINE,
                 limit=2,
             )
+
+    asyncio.run(run())
+
+def test_async_search_passes_filter_and_filter_mode(client, mock_connection):
+    async def run():
+        mock_connection.call.return_value = Mock(result_point_ids=[], scores=[])
+
+        await client.search(
+            vector=DenseVector([1, 0, 0]),
+            similarity=Similarity.COSINE,
+            limit=5,
+            filter=Filter.condition("age", FilterOp.GT, 20),
+            filter_mode=FilterMode.PRE,
+        )
+
+        request = mock_connection.call.call_args.args[1]
+        assert request.filter.condition.key == "age"
+        assert request.filter.condition.value.integer_value == 20
+        assert request.filter_mode == vector_db_pb2.Pre
+
+    asyncio.run(run())
+
+
+def test_async_search_from_query_carries_filter(client, mock_connection):
+    async def run():
+        mock_connection.call.return_value = Mock(result_point_ids=[], scores=[])
+        query = SearchQuery(
+            DenseVector([1, 0, 0]),
+            Similarity.EUCLIDEAN,
+            3,
+            ef=64,
+            filter=Filter.condition("city", FilterOp.EQ, "delhi"),
+            filter_mode=FilterMode.INLINE,
+        )
+
+        await client.search(query=query)
+
+        request = mock_connection.call.call_args.args[1]
+        assert request.ef == 64
+        assert request.filter.condition.value.string_value == "delhi"
+        assert request.filter_mode == vector_db_pb2.Inline
 
     asyncio.run(run())
 
@@ -336,6 +416,27 @@ def test_async_batch_search_missing_globals_for_vector(client):
 
     asyncio.run(run())
 
+def test_async_batch_search_passes_filters(client, mock_connection):
+    async def run():
+        mock_connection.call.return_value = Mock(results=[])
+        filt = Filter.condition("age", FilterOp.GT, 20)
+
+        await client.batch_search(
+            queries=[
+                (DenseVector([1, 0, 0]), Similarity.COSINE, 1, filt, FilterMode.PRE),
+                (DenseVector([0, 1, 0]), Similarity.COSINE, 2),
+            ],
+            filter_mode=FilterMode.POST,
+        )
+
+        request = mock_connection.call.call_args.args[1]
+        assert request.queries[0].filter.condition.key == "age"
+        assert request.queries[0].filter_mode == vector_db_pb2.Pre
+        assert not request.queries[1].HasField("filter")
+        assert request.queries[1].filter_mode == vector_db_pb2.Post
+
+    asyncio.run(run())
+
 
 def test_async_batch_search_missing_limit(client):
     async def run():
@@ -353,6 +454,46 @@ def test_async_batch_search_invalid_format(client):
         queries = ["invalid"]
         with pytest.raises(TypeError):
             await client.batch_search(queries=queries)
+
+    asyncio.run(run())
+
+
+# Index Payload
+
+
+def test_async_index_methods(client, mock_connection):
+    async def run():
+        await client.create_index(field_name="age", field_type=FieldType.INTEGER)
+        request = mock_connection.call.call_args.args[1]
+        assert request.field_name == "age"
+        assert request.field_type == vector_db_pb2.Integer
+
+        mock_connection.call.return_value = Mock(fields=["age", "city"])
+        assert await client.list_indexes() == ["age", "city"]
+        assert isinstance(
+            mock_connection.call.call_args.args[1],
+            vector_db_pb2.ListIndexesRequest,
+        )
+
+        await client.drop_index(field_name="age")
+        assert mock_connection.call.call_args.args[1].field_name == "age"
+
+    asyncio.run(run())
+
+
+def test_async_invalid_filter_and_index_args(client):
+    async def run():
+        with pytest.raises(TypeError):
+            await client.search(
+                vector=DenseVector([1, 0, 0]),
+                similarity=Similarity.COSINE,
+                limit=1,
+                filter="nope",
+            )
+        with pytest.raises(TypeError):
+            await client.create_index(field_name="age", field_type="integer")
+        with pytest.raises(TypeError):
+            await client.drop_index(field_name=1)
 
     asyncio.run(run())
 

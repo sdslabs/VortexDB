@@ -10,6 +10,7 @@ from vortexdb.exceptions import (
     ServiceUnavailableError,
     TimeoutError,
     VortexDBError,
+    PermissionDeniedError,
 )
 
 
@@ -34,5 +35,7 @@ def map_grpc_error(error: Any) -> VortexDBError:
 
     if code == grpc.StatusCode.UNAVAILABLE:
         return ServiceUnavailableError(error.details())
+    if code == grpc.StatusCode.PERMISSION_DENIED:
+        return PermissionDeniedError(error.details())
 
     return InternalServerError(error.details())

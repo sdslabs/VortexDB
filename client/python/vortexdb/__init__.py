@@ -3,7 +3,13 @@
 from vortexdb.client import VortexDB
 from vortexdb.async_client import AsyncVortexDB
 from vortexdb.models import (
+    ContentType,
     DenseVector,
+    FieldCondition,
+    FieldType,
+    Filter,
+    FilterMode,
+    FilterOp,
     Payload,
     Point,
     Similarity,
@@ -18,6 +24,7 @@ from vortexdb.exceptions import (
     TimeoutError,
     ServiceUnavailableError,
     InternalServerError,
+    PermissionDeniedError,
 )
 
 __all__ = [
@@ -28,6 +35,12 @@ __all__ = [
     "Point",
     "Similarity",
     "SearchQuery",
+    "ContentType",
+    "FieldCondition",
+    "FieldType",
+    "Filter",
+    "FilterMode",
+    "FilterOp", 
     "to_dense_vectors",
     "VortexDBError",
     "AuthenticationError",
@@ -36,4 +49,5 @@ __all__ = [
     "TimeoutError",
     "ServiceUnavailableError",
     "InternalServerError",
+    "PermissionDeniedError"
 ]

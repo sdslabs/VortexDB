@@ -4,8 +4,10 @@ use crate::SerializableIndex;
 use crate::VectorIndex;
 use crate::distance;
 use crate::flat::index::FlatIndex;
+use crate::payload::CandidateSet;
 use defs::{IndexedVector, Similarity};
 
+use std::collections::BTreeSet;
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -162,7 +164,7 @@ fn test_deleted_point_not_in_search_results() {
 
     // Search should not return the deleted point
     let results = tree
-        .search(vec![0.0, 0.0], Similarity::Euclidean, 2)
+        .search(vec![0.0, 0.0], Similarity::Euclidean, 2, None)
         .unwrap();
     assert!(!results.iter().any(|(r, _)| *r == id1));
     assert!(results.iter().any(|(r, _)| *r == id2));
@@ -174,7 +176,7 @@ fn test_deleted_point_not_in_search_results() {
 fn test_search_empty_tree() {
     let tree = KDTree::build_empty(2);
     let results = tree
-        .search(vec![1.0, 2.0], Similarity::Euclidean, 5)
+        .search(vec![1.0, 2.0], Similarity::Euclidean, 5, None)
         .unwrap();
     assert!(results.is_empty());
 }
@@ -192,7 +194,7 @@ fn test_search_euclidean() {
     let tree = KDTree::build(vectors).unwrap();
 
     let results = tree
-        .search(vec![0.0, 0.0], Similarity::Euclidean, 2)
+        .search(vec![0.0, 0.0], Similarity::Euclidean, 2, None)
         .unwrap();
     assert_eq!(results, vec![(id1, 2f32.sqrt()), (id2, 8f32.sqrt())]);
 }
@@ -210,7 +212,7 @@ fn test_search_manhattan() {
     let tree = KDTree::build(vectors).unwrap();
 
     let results = tree
-        .search(vec![0.0, 0.0], Similarity::Manhattan, 2)
+        .search(vec![0.0, 0.0], Similarity::Manhattan, 2, None)
         .unwrap();
     assert_eq!(results, vec![(id1, 2.0), (id2, 4.0)]);
 }
@@ -220,7 +222,7 @@ fn test_search_unsupported_similarity_cosine() {
     let vectors = vec![make_vector(vec![1.0, 2.0])];
     let tree = KDTree::build(vectors).unwrap();
 
-    let result = tree.search(vec![1.0, 2.0], Similarity::Cosine, 1);
+    let result = tree.search(vec![1.0, 2.0], Similarity::Cosine, 1, None);
     assert!(matches!(
         result,
         Err(IndexError::UnsupportedSimilarity { .. })
@@ -232,7 +234,7 @@ fn test_search_unsupported_similarity_hamming() {
     let vectors = vec![make_vector(vec![1.0, 2.0])];
     let tree = KDTree::build(vectors).unwrap();
 
-    let result = tree.search(vec![1.0, 2.0], Similarity::Hamming, 1);
+    let result = tree.search(vec![1.0, 2.0], Similarity::Hamming, 1, None);
     assert!(matches!(
         result,
         Err(IndexError::UnsupportedSimilarity { .. })
@@ -250,7 +252,7 @@ fn test_search_k_larger_than_tree_size() {
     let tree = KDTree::build(vectors).unwrap();
 
     let results = tree
-        .search(vec![0.0, 0.0], Similarity::Euclidean, 10)
+        .search(vec![0.0, 0.0], Similarity::Euclidean, 10, None)
         .unwrap();
     assert_eq!(results.len(), 2); // Should return all available points
 }
@@ -266,7 +268,7 @@ fn test_search_exact_match() {
     let tree = KDTree::build(vectors).unwrap();
 
     let results = tree
-        .search(vec![5.0, 5.0], Similarity::Euclidean, 1)
+        .search(vec![5.0, 5.0], Similarity::Euclidean, 1, None)
         .unwrap();
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].0, id1);
@@ -289,7 +291,7 @@ fn test_search_correctness_3d() {
     let tree = KDTree::build(vectors).unwrap();
 
     let results = tree
-        .search(vec![0.5, 0.5, 0.5], Similarity::Euclidean, 2)
+        .search(vec![0.5, 0.5, 0.5], Similarity::Euclidean, 2, None)
         .unwrap();
     // id1 at distance sqrt(0.75) ≈ 0.866
     // id2 at distance sqrt(0.75) ≈ 0.866
@@ -313,7 +315,7 @@ fn test_search_after_insert() {
         .unwrap();
 
     let results = tree
-        .search(vec![0.0, 0.0], Similarity::Euclidean, 2)
+        .search(vec![0.0, 0.0], Similarity::Euclidean, 2, None)
         .unwrap();
     assert_eq!(results[0].0, id2); // Closest to origin
     assert_eq!(results[1].0, id3); // Second closest
@@ -332,7 +334,7 @@ fn test_search_high_dimensional() {
     let tree = KDTree::build(vectors).unwrap();
 
     let query = vec![0.1; dim];
-    let results = tree.search(query, Similarity::Euclidean, 1).unwrap();
+    let results = tree.search(query, Similarity::Euclidean, 1, None).unwrap();
     assert_eq!(results[0].0, id1); // Closer to all-zeros
 }
 
@@ -353,7 +355,7 @@ fn test_many_inserts_maintains_searchability() {
 
     // Search should still work correctly
     let results = tree
-        .search(vec![0.0, 0.0], Similarity::Euclidean, 5)
+        .search(vec![0.0, 0.0], Similarity::Euclidean, 5, None)
         .unwrap();
     assert_eq!(results.len(), 5);
     // First result should be the point at (0, 0)
@@ -380,7 +382,7 @@ fn test_delete_triggers_rebuild() {
 
     // Tree should still function correctly
     let results = tree
-        .search(vec![5.0, 5.0], Similarity::Euclidean, 3)
+        .search(vec![5.0, 5.0], Similarity::Euclidean, 3, None)
         .unwrap();
     assert_eq!(results.len(), 3);
     // Deleted points should not appear
@@ -398,7 +400,7 @@ fn test_single_point_search() {
     let tree = KDTree::build(vectors).unwrap();
 
     let results = tree
-        .search(vec![0.0, 0.0], Similarity::Euclidean, 1)
+        .search(vec![0.0, 0.0], Similarity::Euclidean, 1, None)
         .unwrap();
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].0, id);
@@ -417,7 +419,7 @@ fn test_duplicate_coordinates() {
     let tree = KDTree::build(vectors).unwrap();
 
     let results = tree
-        .search(vec![1.0, 1.0], Similarity::Euclidean, 2)
+        .search(vec![1.0, 1.0], Similarity::Euclidean, 2, None)
         .unwrap();
     assert_eq!(results.len(), 2);
     // Both id1 and id2 should be in results (both at distance 0)
@@ -435,7 +437,7 @@ fn test_negative_coordinates() {
     let tree = KDTree::build(vectors).unwrap();
 
     let results = tree
-        .search(vec![-0.5, -0.5], Similarity::Euclidean, 1)
+        .search(vec![-0.5, -0.5], Similarity::Euclidean, 1, None)
         .unwrap();
     assert_eq!(results[0].0, id1);
 }
@@ -446,7 +448,7 @@ fn test_search_with_zero_k() {
     let tree = KDTree::build(vectors).unwrap();
 
     let results = tree
-        .search(vec![1.0, 2.0], Similarity::Euclidean, 0)
+        .search(vec![1.0, 2.0], Similarity::Euclidean, 0, None)
         .unwrap();
     assert!(results.is_empty());
 }
@@ -594,6 +596,53 @@ fn verify_same_results(
 }
 
 #[test]
+fn test_search_with_mask_matches_bruteforce_filter() {
+    let vectors: Vec<IndexedVector> = (0..8)
+        .map(|i| make_vector(vec![(i as f32) * 0.5, (i % 3) as f32, 0.0]))
+        .collect();
+    let tree = KDTree::build(vectors.clone()).unwrap();
+
+    let keep: BTreeSet<Uuid> = vectors.iter().step_by(2).map(|v| v.id).collect();
+    let mask = CandidateSet::Include(keep.clone());
+    let results = tree
+        .search(
+            vec![1.0, 1.0, 0.0],
+            Similarity::Euclidean,
+            vectors.len(),
+            Some(&mask),
+        )
+        .unwrap();
+    assert!(results.iter().all(|(id, _)| keep.contains(id)));
+    assert_eq!(results.len(), keep.len());
+
+    let drop: BTreeSet<Uuid> = vectors.iter().step_by(2).map(|v| v.id).collect();
+    let mask = CandidateSet::Exclude(drop.clone());
+    let results = tree
+        .search(
+            vec![1.0, 1.0, 0.0],
+            Similarity::Euclidean,
+            vectors.len(),
+            Some(&mask),
+        )
+        .unwrap();
+    assert!(results.iter().all(|(id, _)| !drop.contains(id)));
+}
+
+#[test]
+fn test_point_ids_tracks_tree_members() {
+    let tree = KDTree::build(vec![
+        make_vector(vec![0.0, 0.0, 0.0]),
+        make_vector(vec![1.0, 0.0, 0.0]),
+    ])
+    .unwrap();
+    assert_eq!(tree.point_ids(), tree.point_ids.iter().copied().collect());
+    let mut tree = tree;
+    let id = *tree.point_ids.iter().next().unwrap();
+    tree.delete(id).unwrap();
+    assert!(!tree.point_ids().contains(&id));
+}
+
+#[test]
 fn test_kdtree_vs_flat_euclidean_2d() {
     let vectors = create_test_vectors_2d();
     let tree = KDTree::build(vectors.clone()).unwrap();
@@ -610,10 +659,10 @@ fn test_kdtree_vs_flat_euclidean_2d() {
     for query in queries {
         for k in [1, 3, 5, 10] {
             let tree_results = tree
-                .search(query.clone(), Similarity::Euclidean, k)
+                .search(query.clone(), Similarity::Euclidean, k, None)
                 .unwrap();
             let flat_results = flat
-                .search(query.clone(), Similarity::Euclidean, k)
+                .search(query.clone(), Similarity::Euclidean, k, None)
                 .unwrap();
 
             verify_same_results(
@@ -644,10 +693,10 @@ fn test_kdtree_vs_flat_euclidean_3d() {
     for query in queries {
         for k in [1, 3, 5, 10] {
             let tree_results = tree
-                .search(query.clone(), Similarity::Euclidean, k)
+                .search(query.clone(), Similarity::Euclidean, k, None)
                 .unwrap();
             let flat_results = flat
-                .search(query.clone(), Similarity::Euclidean, k)
+                .search(query.clone(), Similarity::Euclidean, k, None)
                 .unwrap();
 
             verify_same_results(
@@ -692,10 +741,10 @@ fn test_kdtree_vs_flat_euclidean_5d() {
     for query in queries {
         for k in [1, 3, 5, 10] {
             let tree_results = tree
-                .search(query.clone(), Similarity::Euclidean, k)
+                .search(query.clone(), Similarity::Euclidean, k, None)
                 .unwrap();
             let flat_results = flat
-                .search(query.clone(), Similarity::Euclidean, k)
+                .search(query.clone(), Similarity::Euclidean, k, None)
                 .unwrap();
 
             verify_same_results(

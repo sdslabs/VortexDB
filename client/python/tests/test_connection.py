@@ -12,6 +12,7 @@ from vortexdb.exceptions import (
     TimeoutError,
     ServiceUnavailableError,
     InternalServerError,
+    PermissionDeniedError,
 )
 
 # Fake gRPC error, required for testing
@@ -90,6 +91,7 @@ def test_successful_rpc_call(connection):
         (grpc.StatusCode.INVALID_ARGUMENT, InvalidArgumentError),
         (grpc.StatusCode.DEADLINE_EXCEEDED, TimeoutError),
         (grpc.StatusCode.UNAVAILABLE, ServiceUnavailableError),
+        (grpc.StatusCode.PERMISSION_DENIED, PermissionDeniedError),
     ],
 )
 def test_grpc_error_mapping(status_code, expected_exception, connection):

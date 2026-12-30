@@ -8,12 +8,13 @@ mod util;
 use crate::{
     constants::{MANIFEST_FILE, SNAPSHOT_FILE_EXTENSION, SNAPSHOT_PARSER_VER},
     manifest::Manifest,
-    util::{compress_archive, save_index_metadata, save_topology},
+    util::{compress_archive, save_index_metadata, save_payload, save_topology},
 };
 
 use chrono::{DateTime, Local};
 use defs::DbError;
 use flate2::read::GzDecoder;
+use index::payload::{PayloadIndexRegistry, PayloadSnapshot, SerializablePayloadIndex};
 use index::{
     IndexSnapshot, IndexType, VectorIndex, flat::index::FlatIndex, hnsw::HnswIndex,
     kd_tree::index::KDTree,
@@ -33,13 +34,19 @@ use tar::Archive;
 use tempfile::tempdir;
 use uuid::Uuid;
 
-type VectorDbRestore = (Arc<dyn StorageEngine>, Arc<RwLock<dyn VectorIndex>>, usize);
+type VectorDbRestore = (
+    Arc<dyn StorageEngine>,
+    Arc<RwLock<dyn VectorIndex>>,
+    PayloadIndexRegistry,
+    usize,
+);
 
 pub struct Snapshot {
     pub id: Uuid,
     pub date: SystemTime,
     pub sem_ver: Version,
     pub index_snapshot: IndexSnapshot,
+    pub payload_snapshot: PayloadSnapshot,
     pub storage_snapshot: StorageCheckpoint,
     pub dimensions: usize,
 }
@@ -47,6 +54,7 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn new(
         index_snapshot: IndexSnapshot,
+        payload_snapshot: PayloadSnapshot,
         storage_snapshot: StorageCheckpoint,
         dimensions: usize,
     ) -> Result<Snapshot, DbError> {
@@ -58,6 +66,7 @@ impl Snapshot {
             date,
             sem_ver: SNAPSHOT_PARSER_VER,
             index_snapshot,
+            payload_snapshot,
             storage_snapshot,
             dimensions,
         })
@@ -98,6 +107,15 @@ impl Snapshot {
 
         let dt_now_local: DateTime<Local> = self.date.into();
 
+        let payload_path = save_payload(
+            temp_dir.path(),
+            self.id,
+            &self.payload_snapshot.bytes,
+            &self.payload_snapshot.magic,
+        )?;
+
+        let payload_index_checksum = util::sha256_digest(&payload_path)
+            .map_err(|e| DbError::SnapshotError(e.to_string()))?;
         // need this for manifest
         let storage_checkpoint_filename = self
             .storage_snapshot
@@ -111,6 +129,16 @@ impl Snapshot {
                 "Storage checkpoint filename is not valid UTF-8".to_string(),
             ))?
             .to_string();
+        let payload_index_filename = payload_path
+            .file_name()
+            .ok_or(DbError::SnapshotError(
+                "Payload index file has no name".to_string(),
+            ))?
+            .to_str()
+            .ok_or(DbError::SnapshotError(
+                "Payload index filename is not valid UTF-8".to_string(),
+            ))?
+            .to_string();
 
         // create manifest file
         let manifest = Manifest {
@@ -119,11 +147,13 @@ impl Snapshot {
             sem_ver: constants::SNAPSHOT_PARSER_VER.to_string(),
             index_metadata_checksum,
             index_topo_checksum,
+            payload_index_checksum,
             storage_checkpoint_checksum,
             storage_type: self.storage_snapshot.storage_type,
             index_type: self.index_snapshot.index_type,
             dimensions: self.dimensions,
             storage_checkpoint_filename,
+            payload_index_filename,
         };
 
         let manifest_path = manifest
@@ -147,6 +177,7 @@ impl Snapshot {
             &[
                 &index_metadata_path,
                 &topology_path,
+                &payload_path,
                 &self.storage_snapshot.path,
                 &manifest_path,
             ],
@@ -228,6 +259,22 @@ impl Snapshot {
             )));
         }
 
+        let payload_path = temp_dir.join(&manifest.payload_index_filename);
+        if !payload_path.exists() {
+            return Err(DbError::SnapshotError(format!(
+                "Missing payload index file {}",
+                payload_path.display()
+            )));
+        }
+        if util::sha256_digest(&payload_path).map_err(|_| {
+            DbError::SnapshotError("Could not calculate payload index hash".to_string())
+        })? != manifest.payload_index_checksum
+        {
+            return Err(DbError::SnapshotError(
+                "Payload index hash mismatch".to_string(),
+            ));
+        }
+
         // match checksums
         if util::sha256_digest(&index_metadata_path).map_err(|_| {
             DbError::SnapshotError("Could not calculate index metadata hash".to_string())
@@ -296,6 +343,20 @@ impl Snapshot {
             .map_err(|_| DbError::LockError)?
             .populate_vectors(&*storage_engine)?;
 
-        Ok((storage_engine.into(), vector_index, manifest.dimensions))
+        let (payload_magic, payload_bytes) = util::read_index_topology(&payload_path)
+            .map_err(|_| DbError::SnapshotError("Could not read payload indexes".to_string()))?;
+
+        let payload_indexes = PayloadIndexRegistry::deserialize_payload(&PayloadSnapshot {
+            magic: payload_magic,
+            version: index::payload::PAYLOAD_FORMAT_VER,
+            bytes: payload_bytes,
+        })?;
+
+        Ok((
+            storage_engine.into(),
+            vector_index,
+            payload_indexes,
+            manifest.dimensions,
+        ))
     }
 }

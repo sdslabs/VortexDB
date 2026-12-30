@@ -51,6 +51,18 @@ pub enum StorageError {
 
     #[snafu(display("Failed to deserialize point {id}: {source}"))]
     Deserialization { id: PointId, source: bincode::Error },
+
+    #[snafu(display("Failed to serialize metadata of {id}: {source}"))]
+    MetadataSerialization {
+        id: PointId,
+        source: rmp_serde::encode::Error,
+    },
+
+    #[snafu(display("Failed to deserialize metadata for point {id}: {source}"))]
+    MetadataDeserialization {
+        id: PointId,
+        source: rmp_serde::decode::Error,
+    },
 }
 
 pub type Result<T, E = StorageError> = std::result::Result<T, E>;

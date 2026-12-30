@@ -18,6 +18,12 @@ pub enum ApiError {
     #[snafu(display("Index error: {source}"))]
     Index { source: index::error::IndexError },
 
+    #[snafu(display("Failed to create index for field '{field}' : {message}"))]
+    IndexCreation { field: String, message: String },
+
+    #[snafu(display("Failed to drop index for field '{field}' : {message}"))]
+    IndexDrop { field: String, message: String },
+
     #[snafu(display("Point {id} not found"))]
     PointNotFound { id: PointId },
 
@@ -26,6 +32,11 @@ pub enum ApiError {
 
     #[snafu(display("Failed to initialize database: {reason}"))]
     InitializationFailed { reason: String },
+
+    #[snafu(display(
+        "Index for payload field '{field}' does not exist. Create an index for this field or use Post filtering (filter_mode = Post)."
+    ))]
+    MissingPayloadIndex { field: String },
 }
 
 pub type Result<T, E = ApiError> = std::result::Result<T, E>;

@@ -11,6 +11,7 @@ bincode.workspace = true
 defs.workspace = true
 rand.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 snafu.workspace = true
 storage.workspace = true
 uuid.workspace = true

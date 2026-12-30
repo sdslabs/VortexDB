@@ -1,3 +1,5 @@
+use crate::hnsw::constants::EF_MASK_FACTOR;
+use crate::payload::CandidateSet;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::collections::HashSet;
@@ -71,6 +73,7 @@ impl HnswIndex {
         level: usize,
         query: &[f32],
         ef_construction: usize,
+        mask: Option<&CandidateSet>,
     ) -> Result<Vec<(PointId, f32)>> {
         let mut visited: HashSet<PointId> = HashSet::new();
 
@@ -92,8 +95,13 @@ impl HnswIndex {
 
         let ep_score = self.distance(query, self.get_vec(seed)?);
         candidates.push((Reverse(OrdF32::new(ep_score)), seed));
-        w_heap.push((OrdF32::new(ep_score), seed));
+        if mask.is_none_or(|m| m.allows(seed)) {
+            w_heap.push((OrdF32::new(ep_score), seed));
+        }
         visited.insert(seed);
+
+        let budget = mask.map(|_| ef_construction.saturating_mul(EF_MASK_FACTOR));
+        let mut expanded = 0usize;
 
         while let Some((Reverse(best_d), current)) = candidates.pop() {
             if w_heap.len() >= ef_construction
@@ -101,6 +109,13 @@ impl HnswIndex {
                 && best_d > worst_d
             {
                 break;
+            }
+
+            if let Some(budget) = budget {
+                expanded += 1;
+                if expanded > budget {
+                    break;
+                }
             }
 
             let empty: &[PointId] = &[];
@@ -126,13 +141,15 @@ impl HnswIndex {
                 let score = self.distance(query, self.get_vec(n)?);
                 let score = OrdF32::new(score);
                 candidates.push((Reverse(score), n));
-                if w_heap.len() < ef_construction {
-                    w_heap.push((score, n));
-                } else if let Some(&(worst_d, _)) = w_heap.peek()
-                    && score < worst_d
-                {
-                    w_heap.pop();
-                    w_heap.push((score, n));
+                if mask.is_none_or(|m| m.allows(n)) {
+                    if w_heap.len() < ef_construction {
+                        w_heap.push((score, n));
+                    } else if let Some(&(worst_d, _)) = w_heap.peek()
+                        && score < worst_d
+                    {
+                        w_heap.pop();
+                        w_heap.push((score, n));
+                    }
                 }
             }
         }

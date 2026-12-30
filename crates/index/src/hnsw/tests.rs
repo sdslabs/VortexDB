@@ -1,5 +1,8 @@
+use std::collections::BTreeSet;
+
 use super::*;
 use crate::flat::index::FlatIndex;
+use crate::payload::CandidateSet;
 use crate::{IndexError, VectorIndex};
 use defs::{IndexedVector, Similarity};
 use uuid::Uuid;
@@ -98,8 +101,12 @@ fn test_search_matches_flat_small() {
     let k = 2;
 
     for q in queries {
-        let flat_ids = flat.search(q.clone(), Similarity::Euclidean, k).unwrap();
-        let hnsw_ids = hnsw.search(q.clone(), Similarity::Euclidean, k).unwrap();
+        let flat_ids = flat
+            .search(q.clone(), Similarity::Euclidean, k, None)
+            .unwrap();
+        let hnsw_ids = hnsw
+            .search(q.clone(), Similarity::Euclidean, k, None)
+            .unwrap();
 
         //both return the same number of results and that HNSW matches Flat for this tiny dataset
         assert_eq!(hnsw_ids.len(), k.min(flat_ids.len()));
@@ -111,7 +118,7 @@ fn test_search_matches_flat_small() {
 fn test_search_empty_index_returns_empty() {
     let index = HnswIndex::new(Similarity::Euclidean, 2);
     let res = index
-        .search(vec![0.0, 0.0], Similarity::Euclidean, 3)
+        .search(vec![0.0, 0.0], Similarity::Euclidean, 3, None)
         .unwrap();
     assert!(res.is_empty());
 }
@@ -119,7 +126,7 @@ fn test_search_empty_index_returns_empty() {
 #[test]
 fn test_search_rejects_mismatched_similarity() {
     let index = HnswIndex::new(Similarity::Euclidean, 2);
-    let res = index.search(vec![0.0, 0.0], Similarity::Manhattan, 1);
+    let res = index.search(vec![0.0, 0.0], Similarity::Manhattan, 1, None);
     assert!(matches!(res, Err(IndexError::UnsupportedSimilarity { .. })));
 }
 
@@ -133,7 +140,7 @@ fn test_search_k_zero_returns_empty() {
         })
         .unwrap();
     let res = index
-        .search(vec![0.0, 0.0], Similarity::Euclidean, 0)
+        .search(vec![0.0, 0.0], Similarity::Euclidean, 0, None)
         .unwrap();
     assert!(res.is_empty());
 }
@@ -154,7 +161,7 @@ fn test_search_cosine_normalization_basic() {
         })
         .unwrap();
     let res = index
-        .search(vec![10.0, 0.0], Similarity::Cosine, 1)
+        .search(vec![10.0, 0.0], Similarity::Cosine, 1, None)
         .unwrap();
     assert_eq!(res, vec![(ID1, 0.0)]);
 }
@@ -188,7 +195,7 @@ fn test_soft_delete_and_search_skip() {
 
     // Search near id=2 should not return 2
     let res = index
-        .search(vec![0.9, 0.1], Similarity::Euclidean, 2)
+        .search(vec![0.9, 0.1], Similarity::Euclidean, 2, None)
         .unwrap();
     assert!(!res.iter().any(|(id, _)| *id == ID2));
 
@@ -202,6 +209,67 @@ fn test_soft_delete_and_search_skip() {
     {
         panic!("entry point should have been moved off deleted id");
     }
+}
+
+#[test]
+fn test_search_with_masks() {
+    let mut index = HnswIndex::new(Similarity::Euclidean, 2);
+    let (a, b, c, d) = (
+        Uuid::from_u128(10),
+        Uuid::from_u128(11),
+        Uuid::from_u128(12),
+        Uuid::from_u128(13),
+    );
+    for (id, v) in [
+        (a, vec![0.0, 0.0]),
+        (b, vec![1.0, 0.0]),
+        (c, vec![2.0, 0.0]),
+        (d, vec![3.0, 0.0]),
+    ] {
+        index.insert(IndexedVector { id, vector: v }).unwrap();
+    }
+
+    let include = CandidateSet::Include(BTreeSet::from([a, c]));
+    let res: Vec<Uuid> = index
+        .search(vec![0.0, 0.0], Similarity::Euclidean, 10, Some(&include))
+        .unwrap()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert!(res.contains(&a) && res.contains(&c));
+    assert!(!res.contains(&b) && !res.contains(&d));
+
+    let exclude = CandidateSet::Exclude(BTreeSet::from([a, b]));
+    let res: Vec<Uuid> = index
+        .search(vec![0.0, 0.0], Similarity::Euclidean, 10, Some(&exclude))
+        .unwrap()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert!(res.contains(&c) && res.contains(&d));
+    assert!(!res.contains(&a) && !res.contains(&b));
+}
+
+#[test]
+fn test_point_ids_excludes_deleted() {
+    let mut index = HnswIndex::new(Similarity::Euclidean, 2);
+    let (a, b) = (Uuid::from_u128(20), Uuid::from_u128(21));
+    index
+        .insert(IndexedVector {
+            id: a,
+            vector: vec![0.0, 0.0],
+        })
+        .unwrap();
+    index
+        .insert(IndexedVector {
+            id: b,
+            vector: vec![1.0, 0.0],
+        })
+        .unwrap();
+    index.delete(a).unwrap();
+    let ids = index.point_ids();
+    assert!(!ids.contains(&a));
+    assert!(ids.contains(&b));
 }
 
 #[test]

@@ -13,6 +13,7 @@ from vortexdb.exceptions import (
     NotFoundError,
     ServiceUnavailableError,
     TimeoutError,
+    PermissionDeniedError,
 )
 
 
@@ -83,6 +84,7 @@ def test_async_grpc_error_mapping():
         (grpc.StatusCode.DEADLINE_EXCEEDED, TimeoutError),
         (grpc.StatusCode.UNAVAILABLE, ServiceUnavailableError),
         (grpc.StatusCode.UNKNOWN, InternalServerError),
+        (grpc.StatusCode.PERMISSION_DENIED, PermissionDeniedError)
     ]
 
     for status_code, expected_exception in cases:

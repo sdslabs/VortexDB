@@ -28,3 +28,7 @@ class InternalServerError(VortexDBError):
 
 class ConfigurationError(VortexDBError):
     """Invalid or missing client configuration."""
+
+class PermissionDeniedError(VortexDBError):
+    """The API key does not have permission for this operation"""
+

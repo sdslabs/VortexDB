@@ -3,7 +3,7 @@ from typing import List, Tuple
 from vortexdb import protoutils as proto
 from vortexdb.async_connection import AsyncGRPCConnection
 from vortexdb.config import VortexDBConfig
-from vortexdb.models import DenseVector, Payload, Point, Similarity, SearchQuery
+from vortexdb.models import DenseVector, FieldType, Filter, FilterMode, Payload, Point, Similarity, SearchQuery
 
 
 class AsyncVortexDB:
@@ -98,6 +98,8 @@ class AsyncVortexDB:
         limit: int | None = None,
         query: SearchQuery | None = None,
         ef: int | None = None,
+        filter: Filter | None = None,
+        filter_mode: FilterMode | None = None,
     ) -> List[Tuple[str, float]]:
         """
         Search for nearest neighbors.
@@ -109,6 +111,12 @@ class AsyncVortexDB:
             vector = query.vector
             similarity = query.similarity
             limit = query.limit
+            if ef is None:
+                ef = query.ef
+            if filter is None:
+                filter = query.filter
+            if filter_mode is None:
+                filter_mode = query.filter_mode
         else:
             if not isinstance(vector, DenseVector):
                 raise TypeError(
@@ -118,12 +126,18 @@ class AsyncVortexDB:
                 raise TypeError("similarity must be a Similarity enum")
             if not isinstance(limit, int):
                 raise TypeError("limit must be an int")
+        if filter is not None and not isinstance(filter, Filter):
+            raise TypeError("filter must be a Filter")
+        if filter_mode is not None and not isinstance(filter_mode, FilterMode):
+            raise TypeError("filter_mode must be a FilterMode")
 
         request = proto.build_search_request(
             vector=vector,
             similarity=similarity,
             limit=limit,
             ef=ef,
+            filter=filter,
+            filter_mode=filter_mode,
         )
 
         response = await self._conn.call(
@@ -143,56 +157,20 @@ class AsyncVortexDB:
         similarity: Similarity | None = None,
         limit: int | None = None,
         ef: int | None = None,
+        filter: Filter | None = None,
+        filter_mode: FilterMode | None = None,
     ) -> List[List[Tuple[str, float]]]:
         """
         Flexible batch search.
 
         Accepts:
         - List[SearchQuery]
-        - List[(DenseVector, Similarity, int)]
+        - List[(DenseVector, Similarity, int[, Filter[, FilterMode]])]
         - List[(DenseVector, Similarity)] + global limit
         - List[(DenseVector, int)] + global similarity
         - List[DenseVector] + global similarity + limit
         """
-        normalized = []
-
-        for i, q in enumerate(queries):
-            if (
-                hasattr(q, "vector")
-                and hasattr(q, "similarity")
-                and hasattr(q, "limit")
-            ):
-                normalized.append((q.vector, q.similarity, q.limit))
-                continue
-
-            if isinstance(q, DenseVector):
-                if similarity is None or limit is None:
-                    raise ValueError(
-                        f"queries[{i}] requires global similarity and limit"
-                    )
-                normalized.append((q, similarity, limit))
-                continue
-
-            if isinstance(q, (list, tuple)):
-                if len(q) == 3:
-                    normalized.append(q)
-                    continue
-                if len(q) == 2:
-                    a, b = q
-
-                    if isinstance(a, DenseVector) and isinstance(b, Similarity):
-                        if limit is None:
-                            raise ValueError(f"queries[{i}] missing global limit")
-                        normalized.append((a, b, limit))
-                        continue
-
-                    if isinstance(a, DenseVector) and isinstance(b, int):
-                        if similarity is None:
-                            raise ValueError(f"queries[{i}] missing global similarity")
-                        normalized.append((a, similarity, b))
-                        continue
-
-            raise TypeError(f"Invalid query format at index {i}")
+        normalized = proto.normalize_batch_queries(queries=queries, similarity=similarity, limit=limit, filter=filter, filter_mode=filter_mode)
 
         request = proto.build_batch_search_request(queries=normalized, ef=ef)
         response = await self._conn.call(self._conn.stub.SearchPointsBatch, request)
@@ -203,6 +181,46 @@ class AsyncVortexDB:
             ]
             for result in response.results
         ]
+
+    async def create_index(self, *, field_name: str, field_type: FieldType) -> None:
+        """Create a payload index for `field_name` with the given FieldType."""
+        if not isinstance(field_name, str):
+            raise TypeError("field_name must be a str")
+        if not isinstance(field_type, FieldType):
+            raise TypeError("field_type must be a FieldType enum")
+
+        request = proto.build_create_index_request(
+            field_name=field_name,
+            field_type=field_type,
+        )
+
+        await self._conn.call(
+            self._conn.stub.CreateIndex,
+            request,
+        )
+
+    async def list_indexes(self) -> List[str]:
+        """Return names of all existing payload indexes."""
+        request = proto.build_list_indexes_request()
+
+        response = await self._conn.call(
+            self._conn.stub.ListIndexes,
+            request,
+        )
+
+        return list(response.fields)
+
+    async def drop_index(self, *, field_name: str) -> None:
+        """Drop the payload index for `field_name`."""
+        if not isinstance(field_name, str):
+            raise TypeError("field_name must be a str")
+
+        request = proto.build_drop_index_request(field_name=field_name)
+
+        await self._conn.call(
+            self._conn.stub.DropIndex,
+            request,
+        )
 
     async def close(self) -> None:
         """
